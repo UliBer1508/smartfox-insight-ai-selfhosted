@@ -84,7 +84,11 @@ export function ZuEntscheiden() {
     const zeit = new Date(batterieLetzte.at).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
     return `Batterie: um ${zeit} neu gerechnet – ${batterieLetzte.old} % passt.`;
   })();
-  const zurInfo = [...(batterieZeile ? [batterieZeile] : []), ...infos.map((i) => i.titel)];
+  // 01.12.2026: Haiku-Hinweise bringen Maßnahme (was) und Rechnung (warum) mit – darunter anzeigen
+  const zurInfo: Array<{ t: string; was?: string | null; warum?: string | null }> = [
+    ...(batterieZeile ? [{ t: batterieZeile }] : []),
+    ...infos.map((i) => ({ t: i.titel, was: i.was, warum: i.warum })),
+  ];
 
   const ja = (v: KiVorschlag) => async (wert?: number) => {
     const err = await genehmigen(v, wert);
@@ -128,7 +132,13 @@ export function ZuEntscheiden() {
         <Card>
           <CardContent className="p-5 space-y-2">
             <h3 className="font-semibold">Zur Info – nichts zu tun</h3>
-            {zurInfo.map((t, i) => <p key={i} className="text-[15px] leading-relaxed">• {t}</p>)}
+            {zurInfo.map((z, i) => (
+              <div key={i} className="text-[15px] leading-relaxed">
+                <p>• {z.t}</p>
+                {z.was && <p className="pl-4">{z.was}</p>}
+                {z.warum && <p className="pl-4 text-sm text-muted-foreground">Rechnung: {z.warum}</p>}
+              </div>
+            ))}
           </CardContent>
         </Card>
       )}
