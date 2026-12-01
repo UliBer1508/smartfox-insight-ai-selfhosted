@@ -1,23 +1,53 @@
 /**
- * TuyAPI-basierte lokale Thermostat-Steuerung v1.1
+ * TuyAPI-basierte lokale Thermostat-Steuerung v1.4
  * Kommuniziert direkt mit TGP508 Thermostaten über LAN (Port 6668)
- * 
+ *
  * Verbesserungen v1.1:
  * - Timeout pro Verbindung (10s) verhindert Hänger
  * - Frische Device-Instanz pro Aufruf (vermeidet Socket-Leichen)
  * - Fehler werden gefangen statt den Prozess zu crashen
+ *
+ * Änderungen v1.2 (24.10.2026):
+ * - DP-Belegung korrigiert (per dump-dps.js am Gerät "Wohnzimmer" verifiziert):
+ *     DP 1 = Ein/Aus (boolean)   – NICHT der Modus
+ *     DP 4 = Modus (string)      – "auto" = Wochenprogramm, "home" = manuell
+ * - setTemperature setzt Modus "home" + Solltemperatur in EINEM Befehl.
+ *   Grund: Steht ein Thermostat auf "auto", schaltet es nach seinem eigenen
+ *   Wochenprogramm – mit seiner (falschen, nicht synchronisierten) Uhr – und
+ *   überschreibt die Vorgaben von pv-automation.
+ */
+
+/*
+ * Änderungen v1.4 (01.11.2026, Protokoll-Modul):
+ * - setDp(): einzelne Geräte-Einstellung schreiben (nur freigegebene Datenpunkte, siehe DP_WHITELIST).
+ *   Zweck: Thermostat-Einstellungen aus der App testen (Tab Protokoll › Thermostate),
+ *   z. B. DP 19 (Temperatur-Korrektur) oder DP 101. Jede Änderung landet im Protokoll.
  */
 
 const TuyAPI = require('tuyapi');
 
-// TGP508 Thermostat DPS-Mapping
-// Alphanumerisch (primär) + numerisch (Fallback)
-const DPS_CODES = {
-  mode: '1',
-  temp_set: '2',
-  temp_current: '3',
-  switch: '4'
+// Datenpunkte, die aus der App geändert werden dürfen.
+// Bedeutung laut Tuya-Datenmodell baugleicher BEOK-Thermostate (TCC31/TOL47, Recherche 01.11.2026,
+// doc/THERMOSTAT-DATENPUNKTE.md). Werte am 01.11.2026 an allen Geräten: DP 19 = -10, DP 101 = 10.
+const DP_WHITELIST = {
+  '19':  { type: 'int', min: -99, max: 99, label: 'temp_correction – Temperatur-Korrektur (x10 °C)' },
+  '101': { type: 'int', min: 5, max: 100, label: 'qidongwencha – Einschalt-Differenz (x10 °C)' },
+  '103': { type: 'bool', label: 'frost – Frostschutz' },
+  '111': { type: 'bool', label: 'dormant_switch – Nachtmodus des Geräts' }
 };
+
+// TGP508 Thermostat DPS-Mapping (verifiziert 24.10.2026)
+const DPS_CODES = {
+  power: '1',          // boolean: Gerät ein/aus
+  temp_set: '2',       // number: Solltemperatur x10
+  temp_current: '3',   // number: Ist-Temperatur x10
+  heat_state: '5',
+  mode: '4'            // string: "auto" (Programm) | "home" (manuell)
+};
+
+// Wert für "manuell" beim TGP508 im LAN-Modus.
+// Test 24.10.2026: gesendetes "manual" wurde vom Gerät als "home" gespeichert.
+const MANUAL_MODE = 'home';
 
 const CONNECTION_TIMEOUT = 10000; // 10 Sekunden
 
@@ -102,17 +132,22 @@ class ThermostatController {
 
       const dps = status.dps || {};
 
-      // Dual-Format: alphanumerisch oder numerisch
-      const currentTemp = dps['temp_current'] ?? dps[DPS_CODES.temp_current] ?? dps['3'];
-      const targetTemp = dps['temp_set'] ?? dps[DPS_CODES.temp_set] ?? dps['2'];
-      const isHeating = dps['switch'] ?? dps[DPS_CODES.switch] ?? dps['4'];
-      const mode = dps['mode'] ?? dps[DPS_CODES.mode] ?? dps['1'];
+      const currentTemp = dps[DPS_CODES.temp_current];
+      const targetTemp = dps[DPS_CODES.temp_set];
+      const powerOn = dps[DPS_CODES.power];
+      const mode = dps[DPS_CODES.mode];
+      const heatState = dps[DPS_CODES.heat_state];
 
       return {
         success: true,
         current_temp: (currentTemp || 0) / 10,
         target_temp: (targetTemp || 0) / 10,
-        is_heating: isHeating === true,
+        // HINWEIS: Der DP für "Relais heizt gerade" ist noch nicht ermittelt.
+        // Bisher wurde DP 4 (Modus-String) als boolean gelesen und ergab daher
+        // IMMER false. Dieses Verhalten bleibt bewusst unverändert, bis der
+        // richtige DP an einem gerade heizenden Raum per dump-dps.js bestimmt ist.
+        is_heating: String(heatState) === '1',
+        power_on: powerOn === true,
         mode: mode || 'unknown',
         protocol_version: ver,
         raw_dps: dps
@@ -156,15 +191,24 @@ class ThermostatController {
       await this.withTimeout(device.find(), CONNECTION_TIMEOUT, `${deviceConfig.name} find`);
       await this.withTimeout(device.connect(), CONNECTION_TIMEOUT, `${deviceConfig.name} connect`);
 
+      // Modus "home" (manuell) + Solltemperatur in EINEM Befehl.
+      // Verhindert, dass ein Thermostat im Wochenprogramm ("auto") mit seiner
+      // falschen Uhr die Vorgaben von pv-automation überschreibt.
       await this.withTimeout(
-        device.set({ dps: DPS_CODES.temp_set, set: tempValue }),
+        device.set({
+          multiple: true,
+          data: {
+            [DPS_CODES.mode]: MANUAL_MODE,
+            [DPS_CODES.temp_set]: tempValue
+          }
+        }),
         CONNECTION_TIMEOUT,
         `${deviceConfig.name} set`
       );
 
       await this.safeDisconnect(device);
 
-      console.log(`  [OK] ${deviceConfig.name}: ${temperature}°C gesetzt`);
+      console.log(`  [OK] ${deviceConfig.name}: ${temperature}°C gesetzt (Modus ${MANUAL_MODE})`);
       return { success: true };
     } catch (error) {
       await this.safeDisconnect(device);
@@ -185,18 +229,30 @@ class ThermostatController {
   }
 
   /**
-   * Setzt Modus (auto/manual/off)
+   * Setzt Modus (DP 4): "auto" = Wochenprogramm, "home" = manuell.
+   * "manual" aus App/DB wird auf "home" übersetzt.
+   * "off" schaltet über DP 1 aus (DP 4 kennt kein "off").
    */
   async setMode(deviceConfig, mode, retryCount = 0, version = null) {
     const ver = version || deviceConfig.protocol_version || '3.5';
     const device = this.createDevice(deviceConfig, ver);
 
     try {
+      if (mode === 'manual') mode = MANUAL_MODE;
+      if (mode !== 'auto' && mode !== MANUAL_MODE && mode !== 'off') {
+        return { success: false, error: `Unbekannter Modus "${mode}" (erlaubt: auto, manual/home, off)` };
+      }
+
       await this.withTimeout(device.find(), CONNECTION_TIMEOUT, `${deviceConfig.name} find`);
       await this.withTimeout(device.connect(), CONNECTION_TIMEOUT, `${deviceConfig.name} connect`);
 
       await this.withTimeout(
-        device.set({ dps: DPS_CODES.mode, set: mode }),
+        mode === 'off'
+          ? device.set({ dps: DPS_CODES.power, set: false })
+          : device.set({
+              multiple: true,
+              data: { [DPS_CODES.power]: true, [DPS_CODES.mode]: mode }
+            }),
         CONNECTION_TIMEOUT,
         `${deviceConfig.name} setMode`
       );
@@ -218,6 +274,43 @@ class ThermostatController {
         return this.setMode(deviceConfig, mode, retryCount + 1, ver);
       }
 
+      return { success: false, error: error.message };
+    }
+  }
+
+  /**
+   * Schreibt einen einzelnen freigegebenen Datenpunkt (v1.4).
+   */
+  async setDp(deviceConfig, dp, value, retryCount = 0, version = null) {
+    const ver = version || deviceConfig.protocol_version || '3.5';
+    const rule = DP_WHITELIST[String(dp)];
+    if (!rule) return { success: false, error: `Datenpunkt ${dp} ist nicht freigegeben (erlaubt: ${Object.keys(DP_WHITELIST).join(', ')})` };
+    let num;
+    if (rule.type === 'bool') {
+      // Aus der Datenbank kommt 0/1 (Spalte value ist numerisch)
+      if (Number(value) !== 0 && Number(value) !== 1) return { success: false, error: `DP ${dp} erwartet 0 (aus) oder 1 (an)` };
+      num = Number(value) === 1;
+    } else {
+      num = Math.round(Number(value));
+      if (!Number.isFinite(num) || num < rule.min || num > rule.max) {
+        return { success: false, error: `Wert ${value} für DP ${dp} außerhalb ${rule.min}…${rule.max}` };
+      }
+    }
+    const device = this.createDevice(deviceConfig, ver);
+    try {
+      await this.withTimeout(device.find(), CONNECTION_TIMEOUT, `${deviceConfig.name} find`);
+      await this.withTimeout(device.connect(), CONNECTION_TIMEOUT, `${deviceConfig.name} connect`);
+      await this.withTimeout(device.set({ dps: String(dp), set: num }), CONNECTION_TIMEOUT, `${deviceConfig.name} setDp`);
+      await this.safeDisconnect(device);
+      console.log(`  [OK] ${deviceConfig.name}: DP ${dp} = ${num}`);
+      return { success: true };
+    } catch (error) {
+      await this.safeDisconnect(device);
+      if (ver === '3.5' && retryCount === 0) return this.setDp(deviceConfig, dp, value, 0, '3.3');
+      if (retryCount < this.maxRetries) {
+        await this.sleep(2000 * (retryCount + 1));
+        return this.setDp(deviceConfig, dp, value, retryCount + 1, ver);
+      }
       return { success: false, error: error.message };
     }
   }

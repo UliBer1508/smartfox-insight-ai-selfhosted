@@ -1,7 +1,21 @@
 #!/usr/bin/env node
 
 /**
- * Fronius + Tuya Local Collector v3.0 (Stand 30.09.2026)
+ * Fronius + Tuya Local Collector v3.2 (Stand 01.12.2026)
+ *
+ * v3.2 (Disk-IO-Entlastung, Supabase-Warnung 01.12.2026):
+ * - rooms wird nur geschrieben, wenn sich Ist-/Solltemperatur oder Heizstatus ändern,
+ *   sonst höchstens alle ROOM_REFRESH_MS (15 min) als Lebenszeichen (last_thermostat_sync).
+ * - thermostat_state_upsert nur bei geänderten Datenpunkten, sonst alle STATE_REFRESH_MS (15 min).
+ * - Heartbeat service_health bei Änderung von ok/fail, sonst alle HEARTBEAT_MS (2 min;
+ *   pv-automation braucht < 5 min).
+ * - api_errors: derselbe Fehler (Gerät + Typ) höchstens alle ERROR_THROTTLE_MS (15 min).
+ *
+ * v3.1 (Protokoll-Modul, doc/PROTOKOLL-MODUL-2026-11-01.md):
+ * - Nach jedem Auslesen eines Thermostats werden ALLE Datenpunkte per RPC
+ *   thermostat_state_upsert gespeichert (SQL 11). Die Datenbank protokolliert Änderungen
+ *   und Auffälligkeiten (Modus auto, Sollwert weicht ab, heizt über Soll).
+ * - Neue Befehle aus der App: read_now (Thermostat sofort auslesen), set_dp (Geräte-Einstellung).
  * 
  * Sammelt Energiedaten von Fronius und steuert Thermostate lokal über TuyAPI
  */
@@ -86,6 +100,34 @@ let currentMode = 'cloud';
 const lastHeatingState = new Map(); // room_id → { is_heating, since_ts, current_temp }
 // Letztes PV-Power-Reading (für Sample-Anreicherung)
 let lastPvPower = null;
+
+// === v3.2 Disk-IO-Entlastung: nur schreiben, wenn sich etwas ändert ===
+const ROOM_REFRESH_MS = 15 * 60 * 1000;   // rooms spätestens alle 15 min (Lebenszeichen; Polling läuft alle 5 min)
+const STATE_REFRESH_MS = 15 * 60 * 1000;  // thermostat_state_upsert spätestens alle 15 min
+const HEARTBEAT_MS = 2 * 60 * 1000;       // service_health spätestens alle 2 min
+const ERROR_THROTTLE_MS = 15 * 60 * 1000; // gleicher Fehler höchstens alle 15 min
+const lastRoomWrite = new Map();  // room_id → { current_temp, target_temp, is_heating, ts }
+const lastStateWrite = new Map(); // room_id → { json, ts }
+const lastErrorLog = new Map();   // device_id|error_type → ts
+let lastHeartbeat = { ts: 0, ok: null, fail: null };
+
+function roomChanged(roomId, status) {
+  const prev = lastRoomWrite.get(roomId);
+  if (!prev) return true;
+  if (prev.current_temp !== status.current_temp) return true;
+  if (prev.target_temp !== status.target_temp) return true;
+  if (prev.is_heating !== status.is_heating) return true;
+  return Date.now() - prev.ts >= ROOM_REFRESH_MS;
+}
+
+function rememberRoomWrite(roomId, status) {
+  lastRoomWrite.set(roomId, {
+    current_temp: status.current_temp,
+    target_temp: status.target_temp,
+    is_heating: status.is_heating,
+    ts: Date.now()
+  });
+}
 
 async function refreshControlMode() {
   try {
@@ -205,6 +247,11 @@ async function saveReading(froniusData) {
 // (frueher: ein neuer Datensatz alle 5 Minuten, ~300 pro Tag und Geraet).
 // Schreibt zusaetzlich room_id mit - auto-resolve-api-errors braucht das Feld.
 async function logDeviceError(device, errorType, message) {
+  // v3.2: gleichen Fehler nicht bei jedem Durchlauf erneut schreiben
+  const errKey = `${device.device_id}|${errorType}`;
+  const lastErr = lastErrorLog.get(errKey) || 0;
+  if (Date.now() - lastErr < ERROR_THROTTLE_MS) return;
+  lastErrorLog.set(errKey, Date.now());
   try {
     const { data: open, error: selErr } = await supabase
       .from('api_errors')
@@ -241,6 +288,42 @@ async function logDeviceError(device, errorType, message) {
   }
 }
 
+// Rohdaten eines Thermostats an die Datenbank (SQL 11). Fehlt die Funktion noch, nur einmal melden.
+let stateRpcWarned = false;
+async function saveThermostatState(deviceConfig, status, force = false) {
+  if (!deviceConfig.room_id || !status?.raw_dps) return;
+  // v3.2: nur bei geänderten Datenpunkten, sonst alle 15 min (zeitabhängige Prüfungen in der DB)
+  const json = JSON.stringify(status.raw_dps);
+  const prev = lastStateWrite.get(deviceConfig.room_id);
+  if (!force && prev && prev.json === json && Date.now() - prev.ts < STATE_REFRESH_MS) return;
+  lastStateWrite.set(deviceConfig.room_id, { json, ts: Date.now() });
+  try {
+    const { error } = await supabase.rpc('thermostat_state_upsert', { p_room_id: deviceConfig.room_id, p_dps: status.raw_dps });
+    if (error && !stateRpcWarned) {
+      stateRpcWarned = true;
+      console.error('[Protokoll] thermostat_state_upsert fehlgeschlagen (SQL 11 ausgeführt?):', error.message);
+    }
+  } catch (e) {
+    if (!stateRpcWarned) { stateRpcWarned = true; console.error('[Protokoll] thermostat_state_upsert:', e.message); }
+  }
+}
+
+// Ein Thermostat auslesen und in rooms + thermostat_state schreiben (für read_now und nach set_dp)
+async function readOneThermostat(deviceConfig) {
+  const status = await thermostatCtrl.getStatus(deviceConfig);
+  if (!status.success) return { success: false, error: status.error };
+  await supabase.from('rooms').update({
+    current_temp: status.current_temp,
+    target_temp: status.target_temp,
+    is_heating: status.is_heating,
+    last_thermostat_sync: new Date().toISOString()
+  }).eq('id', deviceConfig.room_id);
+  rememberRoomWrite(deviceConfig.room_id, status);
+  // read_now / set_dp: vom Nutzer angestoßen → immer sofort protokollieren
+  await saveThermostatState(deviceConfig, status, true);
+  return { success: true };
+}
+
 // Sync all thermostats and update database
 async function syncThermostats() {
   if (!thermostatCtrl || !config.tuya?.devices?.length) return;
@@ -271,15 +354,21 @@ async function syncThermostats() {
     const status = await thermostatCtrl.getStatus(deviceConfig);
 
     if (status.success) {
-      const { error } = await supabase.from('rooms').update({
-        current_temp: status.current_temp,
-        target_temp: status.target_temp,
-        is_heating: status.is_heating,
-        last_thermostat_sync: new Date().toISOString()
-      }).eq('id', deviceConfig.room_id);
+      // v3.2: rooms nur bei Änderung schreiben, sonst alle 15 min als Lebenszeichen
+      let error = null;
+      if (roomChanged(deviceConfig.room_id, status)) {
+        ({ error } = await supabase.from('rooms').update({
+          current_temp: status.current_temp,
+          target_temp: status.target_temp,
+          is_heating: status.is_heating,
+          last_thermostat_sync: new Date().toISOString()
+        }).eq('id', deviceConfig.room_id));
+        if (!error) rememberRoomWrite(deviceConfig.room_id, status);
+      }
 
       if (!error) {
         console.log(`[Tuya] ${deviceConfig.name}: ${status.current_temp}°C -> ${status.target_temp}°C (Heizen: ${status.is_heating ? 'Ja' : 'Nein'})`);
+        await saveThermostatState(deviceConfig, status);
 
         // === ML-Datenverdichtung: NUR im Lokalmodus ===
         if (currentMode === 'local' && deviceConfig.room_id) {
@@ -336,7 +425,10 @@ async function syncThermostats() {
 
   // === Heartbeat: service_health aktualisieren ===
   // pv-automation prüft service_health.last_sync (5-Minuten-Schwelle), um den
-  // lokalen Tuya-Service als online zu erkennen. Hier nach jedem Sync schreiben.
+  // lokalen Tuya-Service als online zu erkennen.
+  // v3.2: nur bei geänderten Zahlen sofort, sonst alle 2 min (bleibt deutlich unter 5 min).
+  if (ok === lastHeartbeat.ok && fail === lastHeartbeat.fail && Date.now() - lastHeartbeat.ts < HEARTBEAT_MS) return;
+  lastHeartbeat = { ts: Date.now(), ok, fail };
   try {
     const { error: hbErr } = await supabase
       .from('service_health')
@@ -428,6 +520,14 @@ async function processCommands() {
       case 'set_mode':
         result = await thermostatCtrl.setMode(targetDevice, cmd.value);
         break;
+      case 'read_now':
+        result = await readOneThermostat(targetDevice);
+        break;
+      case 'set_dp':
+        // value_text = Datenpunkt, value = neuer Wert. Danach sofort zurücklesen → Protokoll zeigt alt → neu.
+        result = await thermostatCtrl.setDp(targetDevice, cmd.value_text, cmd.value);
+        if (result.success) await readOneThermostat(targetDevice);
+        break;
       default:
         result = { success: false, error: `Unbekannter Befehl: ${cmd.command}` };
     }
@@ -446,6 +546,10 @@ async function processCommands() {
       await supabase.from('api_errors').update({
         resolved_at: new Date().toISOString()
       }).eq('device_id', targetDevice.device_id).is('resolved_at', null);
+      // v3.2: Sperre für dieses Gerät aufheben, damit ein neuer Fehler sofort wieder gemeldet wird
+      for (const key of lastErrorLog.keys()) {
+        if (key.startsWith(`${targetDevice.device_id}|`)) lastErrorLog.delete(key);
+      }
     } else {
       console.error(`[Commands] Fehlgeschlagen: ${targetDevice.name} -> ${result.error}`);
     }
@@ -570,7 +674,7 @@ process.on('SIGTERM', shutdown);
 // Startup
 async function main() {
   console.log('========================================');
-  console.log('   Fronius + Tuya Collector v3.0       ');
+  console.log('   Fronius + Tuya Collector v3.2       ');
   console.log('========================================');
   console.log('');
   console.log(`Fronius: ${config.fronius?.ip || 'nicht konfiguriert (nur Tuya)'}`);

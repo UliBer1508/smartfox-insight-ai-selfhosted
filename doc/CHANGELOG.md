@@ -7,6 +7,15 @@ und das Projekt verwendet [Semantic Versioning](https://semver.org/lang/de/).
 
 ## [Unreleased]
 
+### Fix (`doc/FIX-DISK-IO-2026-12-01.md`, SQL 63, Sammler v3.2)
+- Supabase-Warnung „Disk IO Budget“: unnötige Schreibvorgänge abgestellt. Trigger verwirft unveränderte
+  rooms-UPDATEs, `system_agent_report` schreibt `system_services` nur bei Änderung (sonst alle 10 min),
+  Sammler Österreich schreibt `rooms`/Datenpunkte nur bei Änderung (sonst alle 15 min), Heartbeat alle 2 min,
+  gleiche Fehler höchstens alle 15 min.
+- Schwere Abfragen beschleunigt: `protokoll_schaltpunkte` 7 s → 0,1 s (Index), `raum_messwerte` 34 s → 2 s,
+  `muc_raum_messwerte` 23 s → 1,8 s (Ergebnisse identisch geprüft). Keine Änderung an der Steuerlogik.
+- `local-collector/tuya-thermostat/` auf Live-Stand gebracht (index.js v3.2, tuya-thermostat.js v1.4).
+
 ### Neu (`doc/DATENSICHERUNG.md` „Uhrzeit ändern“, SQL 55)
 - Einstellungen › Datensicherung: Uhrzeit der Sicherung je PC in der Karte ändern (Button „Uhrzeit ändern“).
   Der Dienste-Wächter (v1.1) stellt die geplante Aufgabe um und meldet den nächsten Lauf zurück. Gleich in Heizung München.
