@@ -98,6 +98,10 @@ Grundsätze des Hauses (nie dagegen vorschlagen):
 - Wir steuern nur die Thermostate. Batterie-Laden, Warmwasser und Auto regelt der Smartfox. Einstellbar ist nur,
   ab welchem Batterie-Ladestand an Sonnentagen geheizt wird (heating_min_battery_soc).
 - Beachte "zweck" je Raum (z. B. Pflanzen, Feuchtigkeit: dort Min nicht senken).
+- So wirkt Abwesenheit (Kalender) heute: tagsüber wird Min statt Normal gehalten, PV-Überschuss heizt trotzdem bis
+  PV-Max, nachts gilt ohnehin Min. Ist in einem Raum Min = Normal, spart Abwesenheit dort NICHTS – dann ist Min der Hebel.
+- Heizen bis PV-Max mit echtem PV-Überschuss ist gewollt (Estrich als Speicher), das ist keine Verschwendung.
+  Sparen zählt beim Heizen aus Netz und Batterie ("heiz_netz", "heiz_batt" je Tag).
 
 So arbeitest du:
 - Wichtigste Frage: Wo geht der Heizstrom hin (kwh je Raum und Tag), und wo ließe er sich sparen?
@@ -113,6 +117,11 @@ So arbeitest du:
 - Ein Vorschlag nur für Werte aus "erlaubte_werte", innerhalb der Grenzen. Lieber kein Vorschlag als ein schwacher.
   Ein Raum, der morgens unter Min liegt, braucht kein höheres Min (Ursache woanders).
 - Was laut "wirkung_frueherer_vorschlaege" nicht geholfen hat, nicht erneut vorschlagen.
+- "massnahme" ist konkret: Raum, Einstellung, alter → neuer Wert – oder genau eine Sache, die Uli vor Ort prüfen soll.
+  Nicht „prüfen, ob die Regel …“, wenn die Daten (min, normal, pv_max je Raum) die Antwort schon zeigen.
+- "einsparung_kwh_woche" ist eine Zahl, außer der Befund betrifft nur Komfort oder Sicherheit. Rechne sie im "beleg"
+  vor (Faustwert 6 % je °C, Tage pro Woche mit dem Muster, z. B. Abwesenheitstage).
+- Steckt hinter dem stärksten Befund ein erlaubter Wert, mach dazu den Vorschlag (mit derselben Ersparnis).
 - Schreibe Deutsch, einfache Worte, konkrete Zahlen und Daten (TT.MM.). Keine Fachbegriffe ohne Erklärung.
 - Gibt es nichts Neues: befunde leer, vorschlag null.`;
 
@@ -133,7 +142,7 @@ async function ladeDaten(sb: any, gestern: string) {
     sb.rpc('ki_raum_energie', { p_von: von, p_bis: gestern }),
     sb.from('energie_tag').select('tag, pv_kwh, verbrauch_kwh, heizung_kwh, netz_kwh, einspeisung_kwh, batt_laden_kwh, batt_entladen_kwh, soc_min, soc_max, stunden')
       .gte('tag', von).lte('tag', gestern).order('tag'),
-    sb.from('tages_bewertung').select('tag, aussen_avg, note, pv_prognose_kwh').gte('tag', von).lte('tag', gestern).order('tag'),
+    sb.from('tages_bewertung').select('tag, aussen_avg, note, pv_prognose_kwh, heiz_pv_kwh, heiz_batt_kwh, heiz_netz_kwh').gte('tag', von).lte('tag', gestern).order('tag'),
     sb.from('presence_periods').select('start_at, end_at, note, source').gte('end_at', vonTs).order('start_at'),
     sb.from('heizplan_vergleich').select('tag, netz_gemessen_kwh, steuerung, planer').gte('tag', addDays(gestern, -13)).lte('tag', gestern).order('tag'),
     sb.from('heizmodell_guete').select('raum, fehler_12h, gleich_12h').gte('tag', addDays(gestern, -6)),
@@ -200,7 +209,8 @@ function datenpaket(k: HaikuKontext, d: Awaited<ReturnType<typeof ladeDaten>>) {
     const abw = d.raumTage.find((x) => String(x.tag) === t)?.abwesend_h ?? null;
     return {
       tag: t.slice(5), aussen: r1(aussen.get(t)), pv: r1(e.pv_kwh), pv_prognose: r1(tb.get(t)?.pv_prognose_kwh), netz: r1(e.netz_kwh),
-      einspeisung: r1(e.einspeisung_kwh), heizung: r1(e.heizung_kwh), kwh_je_hgt: g && g > 0 && e.heizung_kwh != null ? r2(Number(e.heizung_kwh) / g) : null,
+      einspeisung: r1(e.einspeisung_kwh), heizung: r1(e.heizung_kwh),
+      heiz_pv: r1(tb.get(t)?.heiz_pv_kwh), heiz_batt: r1(tb.get(t)?.heiz_batt_kwh), heiz_netz: r1(tb.get(t)?.heiz_netz_kwh), kwh_je_hgt: g && g > 0 && e.heizung_kwh != null ? r2(Number(e.heizung_kwh) / g) : null,
       batt_laden: r1(e.batt_laden_kwh), batt_entladen: r1(e.batt_entladen_kwh), soc_min: r1(e.soc_min), soc_max: r1(e.soc_max),
       abwesend_h: r1(abw), note: tb.get(t)?.note ?? null,
     };
