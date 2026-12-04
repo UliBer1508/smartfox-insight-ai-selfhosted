@@ -177,7 +177,13 @@ export function useKiVorschlaege(pollMs = 60_000) {
       const { data: andere } = await supabase.from('rooms').select('id').eq('priority', Math.round(ziel)).neq('id', v.room_id).limit(1);
       tausch = ((andere ?? []) as any[])[0] ?? null;
     }
-    const res = await applyParameterValue({ wl, proposed: String(ziel), roomId: v.room_id, expectedCurrent: v.alt_wert });
+    // 04.12.2026: an/aus (1/0) und Uhrzeiten (Stunden, 21,5 = 21:30) in das Format der Spalte bringen
+    const hhmm = (x: number) => { const m = Math.round(x * 60); return `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; };
+    const roh = (x: number | null): unknown => x == null ? null
+      : wl.data_type === 'boolean' ? x >= 0.5
+      : v.einheit === 'Uhr' ? hhmm(x) : x;
+    const res = await applyParameterValue({ wl, proposed: String(roh(ziel)), roomId: v.room_id,
+      expectedCurrent: v.alt_wert == null ? undefined : roh(Number(v.alt_wert)) });
     if (res.ok === false) return res.error;
     if (tausch) {
       const { error } = await supabase.from('rooms').update({ priority: Math.round(Number(v.alt_wert)) } as never).eq('id', tausch.id);

@@ -11,6 +11,8 @@ import { HaikuSchalter } from './HaikuSchalter';
 
 const fmt = (v: number | null | undefined, einheit: string) => {
   if (v == null) return '–';
+  if (einheit === 'an/aus') return v >= 0.5 ? 'an' : 'aus';
+  if (einheit === 'Uhr') { const m = Math.round(v * 60); return `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')} Uhr`; }
   // 04.12.2026: Werte ohne Einheit (Planer-Gewicht 0,6) und Zehntel-Grad (Abschalten bei Ziel + 0,3 °C) nicht runden
   const n = einheit === '°C' ? v.toFixed(1).replace('.', ',')
     : Number.isInteger(v) ? String(v) : String(Math.round(v * 100) / 100).replace('.', ',');
@@ -22,6 +24,10 @@ const RASTER: Record<string, number> = {
   planer_gewicht_ziel: 0.1, pv_surplus_threshold_on: 50, pv_surplus_threshold_off: 50, min_switch_interval_min: 5,
   ziel_abschalt_ueber_c: 0.1, nacht_spitze_ueber_ziel_c: 0.1, min_vorlauf_c: 0.1, komfort_puffer_batterie_voll_w: 50,
   presence_lead_hours: 1, cap_keep_max_min: 15,
+  heating_min_battery_soc: 5, battery_night_reserve_pct: 5, battery_gate_floor_delta: 0.5, battery_gate_max_power_w: 100,
+  battery_buffer_bonus_w: 100, min_deckel_w: 250, power_budget_tolerance_w: 50, micro_heat_duration_min: 1,
+  room_rotation_minutes: 5, min_room_pause_minutes: 5, floor_heating_response_hours: 0.5,
+  night_start_time: 0.5, night_end_time: 0.5,
 };
 const schritt = (v: KiVorschlag) => RASTER[v.parameter_key ?? ''] ?? (v.einheit === '°C' ? 0.5 : v.einheit === 'W' ? 100 : 5);
 const datum = (iso: string) => new Date(`${iso.slice(0, 10)}T12:00:00`).toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit' });
@@ -66,7 +72,9 @@ function VorschlagKarte({ v, nummer, onJa, onNein }: {
             <Button size="lg" disabled={busy} onClick={() => run(() => onJa())}>
               {rueck ? `Ja, zurück auf ${fmt(v.neu_wert, v.einheit)}` : 'Ja, übernehmen'}
             </Button>
-            <Button size="lg" variant="outline" disabled={busy} onClick={() => setAendern(true)}>Anderen Wert</Button>
+            {!['an/aus', 'Uhr'].includes(v.einheit) && (
+              <Button size="lg" variant="outline" disabled={busy} onClick={() => setAendern(true)}>Anderen Wert</Button>
+            )}
             <Button size="lg" variant="outline" disabled={busy} onClick={() => run(onNein)}>{rueck ? 'Nein, so lassen' : 'Nein'}</Button>
           </div>
         ) : (

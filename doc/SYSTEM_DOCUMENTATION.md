@@ -522,9 +522,9 @@ Alle Vorschläge an einem Platz, in einfachen Worten (Konzept KI-Vorschläge §9
 ### Haiku prüft mit (seit 26.11.2026; v3 seit 04.12.2026)
 Am Ende von `ki-tagesanalyse` liest Haiku (`claude-haiku-5-5`, Schalter `system_settings.ki_haiku`) alle Daten (30 Tage
 je Raum, Haus, Abwesenheit, Gegenrechnung, Wochenvergleiche) und schlägt bis zu **3 Werte** aus der Whitelist (Stufe
-„suggest“, SQL 64: Min, Normal, PV-Max, Priorität, Leistung je Raum; Höchstleistung ohne Sonne, Planer, PV-Schwellen,
-Abschalten/Nacht/Vorlauf, Puffer, Vorlauf vor Rückkehr, Leistung behalten) und **1 Regel-Idee** vor, dazu höchstens
-3 neue Hinweise (Thema nicht in den letzten 7 Tagen gemeldet). Keine Batterie-Grenzen. **Wochenvergleich** jeden Montag
+„suggest“, SQL 64: alle Steuerwerte – Raumtemperaturen, Priorität, Leistungen, Planer, PV-Schwellen, Batterie,
+Min-Deckel, Mikro-Budget, Pausen, Nachtzeiten; nur der Planer-Modus bleibt bei Uli) und **1 Regel-Idee** vor, dazu
+höchstens 3 neue Hinweise (Thema nicht in den letzten 7 Tagen gemeldet). Uli stellt selbst nur Min/Normal/PV-Max ein. **Wochenvergleich** jeden Montag
 10:30 (`ki_wochen_vergleich_rechnen`, pg_cron `ki-wochenvergleich`): Netz+Batterie-Heizstrom je Heizgradtag und
 Raum-Stunden unter Min gegen Vorwoche und gegen die Woche vor v3; jede genehmigte Änderung 7 Tage vor/nach
 (`ki_vorschlaege.wirkung_woche`). `doc/KONZEPT-KI-HAIKU-V3-2026-12-04.md`.
@@ -708,7 +708,7 @@ Trigger `protect_rooms_sensitive_columns`: anon kann NICHT `tuya_device_id` / `l
 
 ### 2026-12-04 — Haiku v3: alle einstellbaren Werte, Regel-Ideen, Wochenvergleich
 - Uli: „Du hattest die Aufgabe, mit Haiku eine KI mit Intelligenz einzubauen, die unsere Planung verbessern soll.“ Haiku v2 durfte nur 3 Werte vorschlagen (Vorgabe von Claude im Konzept 26.11.) → 7 Läufe, 0 Vorschläge, 13 Hinweise, meist Wiederholungen.
-- SQL 64: Whitelist um Normal, PV-Max, Priorität und 10 Hauswerte erweitert (nur Vorschlag); `ki_vorschlaege.umgesetzt_at`/`wirkung_woche`; `ki_wochen_vergleich` + `ki_wochen_vergleich_rechnen()` (Montag 10:30, reines SQL); `ki_haiku_bilanz` mit Regel-Ideen und Wochen.
+- SQL 64: Whitelist auf alle Steuerwerte erweitert (nur Vorschlag, außer Planer-Modus; Uli: „Ich will nichts einstellen außer Min, Normal und PV-Max“); `ki_vorschlaege.umgesetzt_at`/`wirkung_woche`; `ki_wochen_vergleich` + `ki_wochen_vergleich_rechnen()` (Montag 10:30, reines SQL); `ki_haiku_bilanz` mit Regel-Ideen und Wochen.
 - `haiku.ts`: bis 3 Vorschläge + 1 Regel-Idee + 3 Hinweise, Prüfung aller Grenzen/Abhängigkeiten, Themen gegen Wiederholung, Wochenvergleich als Daten. `index.ts`: Labels, Sparlogik nur für passende Werte.
 - App: Regel-Ideen in Zu entscheiden, Prioritäts-Tausch, Wochenvergleich in der Haiku-Karte, Analyse-Knopf „PV: Heizen ab“ entfernt (nur noch ein Weg), Protokoll-Art „KI“.
 - Supabase-Last: ≤ 7 kleine Zeilen am Tag, 1 Zeile je Woche, ~4 s Rechenzeit je Woche. Doku: `doc/KONZEPT-KI-HAIKU-V3-2026-12-04.md`.

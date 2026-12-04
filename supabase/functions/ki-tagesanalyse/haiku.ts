@@ -9,9 +9,10 @@
 // v3 (Uli, 04.12.2026: „Du hattest die Aufgabe, mit Haiku eine KI mit Intelligenz einzubauen, die unsere Planung
 // verbessern soll.“ – v2 durfte nur 3 Werte vorschlagen und brachte in 7 Läufen 0 Vorschläge, 13 Hinweise, meist
 // Wiederholungen):
-//   - alle einstellbaren Raum- und Hauswerte (Whitelist Stufe „suggest“, SQL 64): Min, Normal, PV-Max, Priorität,
-//     Leistung je Raum; Höchstleistung ohne Sonne, Planer sparsamer↔wärmer, PV-Schwellen, Mindest-Heizdauer,
-//     Abschalten/Nacht/Vorlauf, Puffer bei voller Batterie, Vorlauf vor Rückkehr, Leistung behalten
+//   - alle Steuerwerte (Whitelist Stufe „suggest“, SQL 64): Min, Normal, PV-Max, Priorität, Leistung je Raum;
+//     Höchstleistung ohne Sonne, Planer, PV-Schwellen, Mindest-Heizdauer, Abschalten/Nacht/Vorlauf, Puffer, Vorlauf
+//     vor Rückkehr, Leistung behalten, Batterie-Grenze/-Reserve/-Schutz/-Puffer, Min-Deckel, Toleranz, Mikro-Budget,
+//     Pausen, Nachts früh aus, Nachtzeiten. Nur der Planer-Modus bleibt bei Uli.
 //   - bis zu 3 Wert-Vorschläge + 1 Regel-Idee (Änderung an der Logik, Claude baut sie nach Ulis Ja ein)
 //   - Hinweise mit festem Thema: ein Thema, das in den letzten 7 Tagen schon gemeldet wurde, kommt nicht wieder
 //   - Wochenvergleich (SQL 64) als Daten: was hat gewirkt, was nicht
@@ -49,7 +50,35 @@ const WERTE: Record<string, { label: string; einheit: string; raster: number; ma
   komfort_puffer_batterie_voll_w: { label: 'Puffer bei voller Batterie', einheit: 'W', raster: 50 },
   presence_lead_hours:            { label: 'Vorlauf vor Rückkehr', einheit: 'h', raster: 1 },
   cap_keep_max_min:               { label: 'Wer heizt, behält Leistung höchstens', einheit: 'min', raster: 15 },
+  // 04.12.2026 (Uli: „Ich will nichts einstellen außer Min, Normal und PV-Max … Haiku soll alles analysieren und
+  // Änderungen vorschlagen“ – „nur vorschlagen“): auch Batterie, Min-Deckel, Nacht, Mikro-Budget, Puffer, Toleranz.
+  heating_min_battery_soc:        { label: 'Batterie-Grenze fürs Heizen', einheit: '%', raster: 5, maxSchritt: 15 },
+  battery_night_reserve_pct:      { label: 'Batterie: Reserve über Nachtbedarf', einheit: '%', raster: 5 },
+  battery_gate_floor_delta:       { label: 'Batterie-Schutz: Notfall-Abstand unter Min', einheit: '°C', raster: 0.5 },
+  battery_gate_max_power_w:       { label: 'Batterie-Schutz: max. Notfall-Heizleistung', einheit: 'W', raster: 100 },
+  battery_buffer_enabled:         { label: 'Batterie-Puffer', einheit: 'an/aus', raster: 1 },
+  battery_buffer_bonus_w:         { label: 'Batterie-Puffer: max. Zusatz', einheit: 'W', raster: 100 },
+  min_deckel_w:                   { label: 'Höchstleistung für Min (Regel-Steuerung)', einheit: 'W', raster: 250 },
+  power_budget_tolerance_w:       { label: 'Toleranz kurzer Netzbezug', einheit: 'W', raster: 50 },
+  tolerant_deactivation_enabled:  { label: 'Tolerant bei Wolken', einheit: 'an/aus', raster: 1 },
+  micro_budget_enabled:           { label: 'Mikro-Budget', einheit: 'an/aus', raster: 1 },
+  micro_heat_duration_min:        { label: 'Mikro-Budget: Heizdauer je Runde', einheit: 'min', raster: 1 },
+  room_rotation_minutes:          { label: 'Mikro-Budget: Pause bis zum nächsten Raum', einheit: 'min', raster: 5 },
+  min_room_pause_minutes:         { label: 'Mindest-Pause je Raum', einheit: 'min', raster: 5 },
+  nacht_frueh_aus:                { label: 'Nachts früh abschalten', einheit: 'an/aus', raster: 1 },
+  floor_heating_response_hours:   { label: 'Vorlauf Fußbodenheizung vor Nachtende', einheit: 'h', raster: 0.5 },
+  night_start_time:               { label: 'Nacht ab', einheit: 'Uhr', raster: 0.5, maxSchritt: 1 },
+  night_end_time:                 { label: 'Nacht bis', einheit: 'Uhr', raster: 0.5, maxSchritt: 1 },
 };
+/** Zeiten (Uhr) als Stunden mit Nachkomma; Grenzen, weil die Whitelist bei Text keine hat. */
+const ZEIT_GRENZEN: Record<string, [number, number]> = { night_start_time: [18, 23.5], night_end_time: [5, 10] };
+/** Aktueller Wert als Zahl: an/aus → 1/0, „20:30:00“ → 20,5 Stunden. */
+function alsZahl(key: string, v: unknown): number {
+  const e = WERTE[key]?.einheit;
+  if (e === 'an/aus') return v === true || v === 'true' ? 1 : v === false || v === 'false' ? 0 : NaN;
+  if (e === 'Uhr') { const m = /^(\d{1,2}):(\d{2})/.exec(String(v ?? '')); return m ? Number(m[1]) + Number(m[2]) / 60 : NaN; }
+  return v == null || v === '' ? NaN : Number(v);
+}
 const RAUM_SPALTE: Record<string, string> = { wait_min_temp: 'wait_min_temp', eco_temp: 'eco_temp', comfort_temp: 'comfort_temp', priority: 'priority', heating_power_w: 'heating_power_w' };
 
 export interface HaikuKontext {
@@ -142,8 +171,11 @@ Grundsätze des Hauses (nie dagegen vorschlagen):
 - Je Raum drei Temperaturen: Min ≤ Normal ≤ PV-Max. Der Estrich ist der Wärmespeicher, er wird tagsüber mit PV bis
   PV-Max geladen, nachts wird nur Min gehalten. Nachtende ist 08:00.
 - Ziel: so wenig Netzstrom wie möglich, PV-Überschuss zu 100 % nutzen. Fester Stromtarif (~21,5 ct/kWh).
-- Wir steuern nur die Thermostate. Batterie-Laden, Warmwasser und Auto regelt der Smartfox. Die Batterie-Grenze hat
-  eine eigene tägliche Empfehlung – dafür keine Vorschläge.
+- Wir steuern nur die Thermostate. Batterie-Laden, Warmwasser und Auto regelt der Smartfox. Die Batterie gehört der
+  Nacht. Die Batterie-Grenze fürs Heizen hat zusätzlich eine Empfehlung um 21 Uhr – schlage sie nur vor, wenn deine
+  Daten klar etwas anderes zeigen.
+- Uli stellt nichts selbst ein außer Min, Normal und PV-Max – und auch dazu erwartet er deine Vorschläge. Alle anderen
+  Werte in "erlaubte_werte" sind deine Aufgabe: prüfe sie regelmäßig gegen die Daten. Den Planer-Modus schaltet nur Uli.
 - Beachte "zweck" je Raum. Steht dort, dass ein Vergleich kein Befund ist oder Min nicht gesenkt werden darf, gilt das.
 - Abwesenheit (Kalender): tagsüber wird Min statt Normal gehalten, PV-Überschuss heizt trotzdem bis PV-Max, nachts Min.
 - Heizen bis PV-Max mit echtem PV-Überschuss ist gewollt. Sparen zählt beim Heizen aus Netz und Batterie
@@ -189,8 +221,8 @@ async function ladeDaten(sb: any, gestern: string) {
     sb.from('presence_periods').select('start_at, end_at, note, source').gte('end_at', vonTs).order('start_at'),
     sb.from('heizplan_vergleich').select('tag, netz_gemessen_kwh, steuerung, planer').gte('tag', addDays(gestern, -13)).lte('tag', gestern).order('tag'),
     sb.from('heizmodell_guete').select('raum, fehler_12h, gleich_12h').gte('tag', addDays(gestern, -6)),
-    sb.from('heating_settings').select(`heating_min_battery_soc, planer_modus, night_start_time, night_end_time, min_deckel_w, nacht_frueh_aus, ${
-      Object.keys(WERTE).filter((k) => !RAUM_SPALTE[k]).join(', ')}`).limit(1).maybeSingle(),
+    sb.from('heating_settings').select([...new Set(['planer_modus', ...Object.keys(WERTE).filter((k) => !RAUM_SPALTE[k])])].join(', '))
+      .limit(1).maybeSingle(),
     // Wochenvergleich (SQL 64) – fehlt die Tabelle noch, läuft alles andere weiter
     sb.from('ki_wochen_vergleich').select('woche_von, woche_bis, urteil, text, daten').order('woche_bis', { ascending: false }).limit(4),
   ]);
@@ -219,7 +251,9 @@ function datenpaket(k: HaikuKontext, d: Awaited<ReturnType<typeof ladeDaten>>) {
   // Erlaubte Werte mit aktuellem Wert (Hauswerte) bzw. Hinweis (Raumwerte stehen in "raeume")
   const erlaubt = [...k.whitelist.values()].filter((w) => WERTE[w.parameter_key]).map((w) => ({
     parameter_key: w.parameter_key, name: WERTE[w.parameter_key].label, einheit: WERTE[w.parameter_key].einheit,
-    je_raum: w.scope === 'room', min: Number(w.min_value), max: Number(w.max_value),
+    je_raum: w.scope === 'room',
+    min: WERTE[w.parameter_key].einheit === 'an/aus' ? 0 : ZEIT_GRENZEN[w.parameter_key]?.[0] ?? Number(w.min_value),
+    max: WERTE[w.parameter_key].einheit === 'an/aus' ? 1 : ZEIT_GRENZEN[w.parameter_key]?.[1] ?? Number(w.max_value),
     aktuell: w.scope === 'room' ? 'siehe raeume' : (d.settings?.[w.parameter_key] ?? null),
     regel: w.parameter_key === 'wait_min_temp' ? 'Normal − 2 … Normal, nie wenn der Zweck es verbietet'
       : w.parameter_key === 'eco_temp' ? 'zwischen Min und PV-Max'
@@ -227,7 +261,10 @@ function datenpaket(k: HaikuKontext, d: Awaited<ReturnType<typeof ladeDaten>>) {
       : w.parameter_key === 'priority' ? '1 = heizt zuerst; nur ein Platz je Vorschlag – der Nachbar-Raum bekommt die alte Priorität (Tausch)'
       : w.parameter_key === 'heating_power_w' ? 'gemessene Leistung – nur korrigieren, wenn die Messung klar abweicht'
       : w.parameter_key === 'pv_surplus_threshold_off' ? 'mindestens 100 W unter „Heizen ab“'
-      : w.parameter_key === 'pv_surplus_threshold_on' ? 'mindestens 100 W über „Stoppen unter“' : null,
+      : w.parameter_key === 'pv_surplus_threshold_on' ? 'mindestens 100 W über „Stoppen unter“'
+      : w.parameter_key === 'heating_min_battery_soc' ? 'die Batterie gehört der Nacht; es gibt zusätzlich die Empfehlung um 21 Uhr – nur vorschlagen, wenn die Daten klar etwas anderes zeigen'
+      : WERTE[w.parameter_key].einheit === 'an/aus' ? 'neu_wert 1 = an, 0 = aus'
+      : WERTE[w.parameter_key].einheit === 'Uhr' ? 'neu_wert in Stunden, z. B. 21,5 = 21:30' : null,
   }));
   const raeume = k.rooms.filter((r) => r.automation_enabled !== false).map((r) => ({
     raum: r.name, prioritaet: d.raumExtra.get(r.id)?.priority ?? null, leistung_w: r1(r.heating_power_w), min: r1(r.wait_min_temp),
@@ -372,8 +409,10 @@ function pruefeVorschlag(v: any, k: HaikuKontext, log: string[], raumExtra: Map<
       lo = Math.max(lo, normal); hi = Math.min(hi, normal + 4);
     }
   } else {
-    alt = Number(settings?.[key]);
+    alt = alsZahl(key, settings?.[key]);
     if (!Number.isFinite(alt)) { log.push(`Vorschlag verworfen: ${def.label} ohne aktuellen Wert`); return null; }
+    if (def.einheit === 'an/aus') { lo = 0; hi = 1; }
+    if (ZEIT_GRENZEN[key]) [lo, hi] = ZEIT_GRENZEN[key];
     if (key === 'pv_surplus_threshold_off') hi = Math.min(hi, Number(settings?.pv_surplus_threshold_on ?? 500) - 100);
     if (key === 'pv_surplus_threshold_on') lo = Math.max(lo, Number(settings?.pv_surplus_threshold_off ?? 200) + 100);
   }

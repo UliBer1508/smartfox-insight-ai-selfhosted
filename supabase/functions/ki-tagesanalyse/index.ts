@@ -48,6 +48,22 @@ const LABEL: Record<string, string> = {
   komfort_puffer_batterie_voll_w: 'Puffer bei voller Batterie',
   presence_lead_hours: 'Vorlauf vor Rückkehr',
   cap_keep_max_min: 'Leistung behalten',
+  battery_night_reserve_pct: 'Batterie-Reserve über Nachtbedarf',
+  battery_gate_floor_delta: 'Notfall-Abstand unter Min',
+  battery_gate_max_power_w: 'Notfall-Heizleistung',
+  battery_buffer_enabled: 'Batterie-Puffer',
+  battery_buffer_bonus_w: 'Batterie-Puffer max.',
+  min_deckel_w: 'Höchstleistung für Min',
+  power_budget_tolerance_w: 'Toleranz Netzbezug',
+  tolerant_deactivation_enabled: 'Tolerant bei Wolken',
+  micro_budget_enabled: 'Mikro-Budget',
+  micro_heat_duration_min: 'Mikro-Budget Heizdauer',
+  room_rotation_minutes: 'Mikro-Budget Pause',
+  min_room_pause_minutes: 'Mindest-Pause je Raum',
+  nacht_frueh_aus: 'Nachts früh abschalten',
+  floor_heating_response_hours: 'Vorlauf Fußbodenheizung',
+  night_start_time: 'Nacht ab',
+  night_end_time: 'Nacht bis',
 };
 // Werte, bei denen „kleiner“ heißt: weniger heizen → Wirkung am Heizstrom je Heizgradtag messen.
 // Bei allen anderen (z. B. PV-Schwellen, Priorität) misst der 3-Tage-Bericht die Tagesnote; das Urteil über den

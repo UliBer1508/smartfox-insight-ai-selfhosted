@@ -5,9 +5,10 @@
 -- nicht wieder überschreiten. Dokumentiere die Änderungen und stelle fest, ob sie wirklich Verbesserungen erbringen.
 -- Einmal pro Woche vergleichen.“
 --
--- 1) Whitelist: Haiku darf alle einstellbaren Raum- und Hauswerte vorschlagen (Stufe „suggest“ = nur Vorschlag,
---    Uli genehmigt). Nicht dabei: Batterie-Grenzen (eigene Empfehlung 21:00), Min-Höchstleistung 6000 W
---    (Ulis Entscheidung 14.11.), Planer-Modus (schaltet nur Uli), Zeiten.
+-- 1) Whitelist: Haiku darf alle Steuerwerte vorschlagen (Stufe „suggest“ = nur Vorschlag, Uli genehmigt).
+--    Uli (04.12.2026): „Ich will nichts einstellen außer Min, Normal und PV-Max. Ich erwarte, dass Haiku alles analysiert
+--    und Änderungen vorschlägt.“ – auch die drei Temperaturen als Vorschlag, auch Batterie-Grenze, Min-Deckel,
+--    Nachtzeiten usw. („nur vorschlagen“). Einzige Ausnahme: Planer-Modus (schaltet nur Uli, Grundsatz 13.11.).
 -- 2) ki_vorschlaege: umgesetzt_at (für Regel-Ideen, die Claude eingebaut hat), wirkung_woche (7 Tage vor/nach).
 -- 3) ki_wochen_vergleich + ki_wochen_vergleich_rechnen(): jeden Montag 10:30 – Woche gegen Vorwoche und gegen die
 --    Ausgangswoche vor Haiku v3, wetterbereinigt; jede Änderung 7 Tage vorher gegen 7 Tage nachher.
@@ -33,7 +34,26 @@ values
   ('min_vorlauf_c',                  'global', 'heating_settings', 'min_vorlauf_c',                  'number',  0,    1,    'suggest', true, 'Regel-Steuerung: Vorlauf vor Min (°C)'),
   ('komfort_puffer_batterie_voll_w', 'global', 'heating_settings', 'komfort_puffer_batterie_voll_w', 'number',  0,    1500, 'suggest', true, 'Puffer bei voller Batterie (W)'),
   ('presence_lead_hours',            'global', 'heating_settings', 'presence_lead_hours',            'number',  0,    24,   'suggest', true, 'Vorlauf vor Rückkehr (h)'),
-  ('cap_keep_max_min',               'global', 'heating_settings', 'cap_keep_max_min',               'number',  0,    480,  'suggest', true, 'Wer heizt, behält Leistung höchstens (min)')
+  ('cap_keep_max_min',               'global', 'heating_settings', 'cap_keep_max_min',               'number',  0,    480,  'suggest', true, 'Wer heizt, behält Leistung höchstens (min)'),
+  -- Batterie: Genehmigen schreibt weiter nur battery-soc-decision; die Empfehlung um 21:00 läuft daneben weiter
+  ('heating_min_battery_soc',        'global', 'heating_settings', 'heating_min_battery_soc',        'integer', 40,   90,   'suggest', true, 'Batterie-Grenze fürs Heizen (% Ladestand)'),
+  ('battery_night_reserve_pct',      'global', 'heating_settings', 'battery_night_reserve_pct',      'number',  0,    40,   'suggest', true, 'Batterie: Reserve über Nachtbedarf (%) für die 21-Uhr-Empfehlung'),
+  ('battery_gate_floor_delta',       'global', 'heating_settings', 'battery_gate_floor_delta',       'number',  0,    5,    'suggest', true, 'Batterie-Schutz: Notfall-Abstand unter Min (°C)'),
+  ('battery_gate_max_power_w',       'global', 'heating_settings', 'battery_gate_max_power_w',       'integer', 0,    10000,'suggest', true, 'Batterie-Schutz: max. Notfall-Heizleistung (W)'),
+  ('battery_buffer_enabled',         'global', 'heating_settings', 'battery_buffer_enabled',         'boolean', null, null, 'suggest', true, 'Batterie-Puffer an/aus'),
+  ('battery_buffer_bonus_w',         'global', 'heating_settings', 'battery_buffer_bonus_w',         'integer', 200,  1500, 'suggest', true, 'Batterie-Puffer: max. Zusatz-Budget (W)'),
+  ('min_deckel_w',                   'global', 'heating_settings', 'min_deckel_w',                   'integer', 1000, 12000,'suggest', true, 'Regel-Steuerung: Höchstleistung für Min (W)'),
+  ('power_budget_tolerance_w',       'global', 'heating_settings', 'power_budget_tolerance_w',       'integer', 0,    2000, 'suggest', true, 'Leistungsbudget: erlaubter kurzer Netzbezug (W)'),
+  ('tolerant_deactivation_enabled',  'global', 'heating_settings', 'tolerant_deactivation_enabled',  'boolean', null, null, 'suggest', true, 'Tolerant bei Wolken an/aus'),
+  ('micro_budget_enabled',           'global', 'heating_settings', 'micro_budget_enabled',           'boolean', null, null, 'suggest', true, 'Mikro-Budget an/aus'),
+  ('micro_heat_duration_min',        'global', 'heating_settings', 'micro_heat_duration_min',        'integer', 3,    15,   'suggest', true, 'Mikro-Budget: Heizdauer je Runde (min)'),
+  ('room_rotation_minutes',          'global', 'heating_settings', 'room_rotation_minutes',          'integer', 10,   120,  'suggest', true, 'Mikro-Budget: Pause bis zum nächsten Raum (min)'),
+  ('min_room_pause_minutes',         'global', 'heating_settings', 'min_room_pause_minutes',         'integer', 5,    60,   'suggest', true, 'Mindest-Pause je Raum (min)'),
+  ('nacht_frueh_aus',                'global', 'heating_settings', 'nacht_frueh_aus',                'boolean', null, null, 'suggest', true, 'Nachts früh abschalten an/aus'),
+  ('floor_heating_response_hours',   'global', 'heating_settings', 'floor_heating_response_hours',   'number',  0,    3,    'suggest', true, 'Vorlauf Fußbodenheizung vor Nachtende (h)'),
+  -- Zeiten als Text „HH:MM“; Grenzen prüft haiku.ts (Nacht ab 18–23:30, Nacht bis 05–10 Uhr)
+  ('night_start_time',               'global', 'heating_settings', 'night_start_time',               'text',    null, null, 'suggest', true, 'Nacht ab (HH:MM)'),
+  ('night_end_time',                 'global', 'heating_settings', 'night_end_time',                 'text',    null, null, 'suggest', true, 'Nacht bis (HH:MM)')
 on conflict (parameter_key, scope) do update set
   storage_table = excluded.storage_table, storage_column = excluded.storage_column, data_type = excluded.data_type,
   min_value = excluded.min_value, max_value = excluded.max_value, autonomy_level = 'suggest', enabled = true,

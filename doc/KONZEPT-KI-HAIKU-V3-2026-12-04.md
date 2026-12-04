@@ -3,7 +3,9 @@
 **Auftrag Uli (04.12.2026):** „Wer hat das bestimmt, dass er nur 3 Werte vorschlagen darf? Du hattest die Aufgabe, mit
 Haiku eine KI mit Intelligenz einzubauen, die unsere Planung verbessern soll.“ – „Bei mehreren Vorschlägen pro Tag
 aufpassen, dass wir die kostenlose Kapazität von Supabase nicht wieder überschreiten. Dokumentiere die Änderungen und
-stelle fest, ob sie wirklich Verbesserungen erbringen. Einmal pro Woche vergleichen.“
+stelle fest, ob sie wirklich Verbesserungen erbringen. Einmal pro Woche vergleichen.“ – „Ich will nichts einstellen
+außer Min, Normal und PV-Max. Ich erwarte, dass Haiku alles analysiert und Änderungen vorschlägt.“ Auf Rückfrage:
+Haiku darf auch Min/Normal/PV-Max vorschlagen; Batterie-Grenze, Min-Deckel, Nachtzeiten usw. ebenfalls – „nur vorschlagen“.
 
 **Baut auf:** `KONZEPT-KI-HAIKU-2026-11-26.md` (v1), `FIX-HAIKU-V2-BELEGUNG-2026-12-01.md` (v2), `FIX-DISK-IO-2026-12-01.md`
 **Dateien:** `supabase/SQL/64_haiku_v3_wochenvergleich.sql`, `supabase/functions/ki-tagesanalyse/haiku.ts`,
@@ -29,7 +31,7 @@ machen“) blieb die Liste in v2 gleich. Das war ein Fehler von Claude.
 
 ## 2. Was sich ändert
 
-### 2.1 Haiku darf alle einstellbaren Werte vorschlagen (SQL 64, Whitelist Stufe „suggest“)
+### 2.1 Haiku ist für alle Steuerwerte zuständig (SQL 64, Whitelist Stufe „suggest“ = nur Vorschlag)
 
 | Wert | je | Grenzen (Whitelist + Abhängigkeit) | größter Schritt |
 |---|---|---|---|
@@ -48,9 +50,21 @@ machen“) blieb die Liste in v2 gleich. Das war ein Fehler von Claude.
 | Puffer bei voller Batterie | Haus | 0–1500 W | – |
 | Vorlauf vor Rückkehr | Haus | 0–24 h | – |
 | Wer heizt, behält Leistung höchstens | Haus | 0–480 min | – |
+| Batterie-Grenze fürs Heizen | Haus | 40–90 % (Genehmigen über `battery-soc-decision`; die Empfehlung um 21:00 läuft daneben weiter) | 15 % |
+| Batterie: Reserve über Nachtbedarf | Haus | 0–40 % | – |
+| Batterie-Schutz: Notfall-Abstand / max. Notfall-Leistung | Haus | 0–5 °C / 0–10000 W | – |
+| Batterie-Puffer an/aus, max. Zusatz | Haus | an/aus, 200–1500 W | – |
+| Höchstleistung für Min (Regel-Steuerung) | Haus | 1000–12000 W (heute 6000, Ulis Entscheidung 14.11.) | – |
+| Toleranz kurzer Netzbezug | Haus | 0–2000 W | – |
+| Tolerant bei Wolken | Haus | an/aus | – |
+| Mikro-Budget an/aus, Heizdauer, Pause | Haus | an/aus, 3–15 min, 10–120 min | – |
+| Mindest-Pause je Raum | Haus | 5–60 min | – |
+| Nachts früh abschalten | Haus | an/aus | – |
+| Vorlauf Fußbodenheizung vor Nachtende | Haus | 0–3 h | – |
+| Nacht ab / Nacht bis | Haus | 18:00–23:30 / 05:00–10:00 | 1 h |
 
-**Bewusst nicht:** Batterie-Grenzen (eigene Empfehlung um 21:00, `battery-soc-decision`), Höchstleistung für Min
-6000 W (Ulis Entscheidung 14.11.: Auto darf nicht mitzählen), Planer-Modus (schaltet nur Uli), Nachtzeiten.
+**Bleibt bei Uli:** nur der Planer-Modus (Grundsatz 13.11.: den schaltet nur Uli). Uli stellt selbst nur Min, Normal und
+PV-Max ein – auch dazu macht Haiku Vorschläge. Alles bleibt Vorschlag; geschrieben wird erst nach Ulis Ja.
 
 Alle Grenzen prüft der Code (`pruefeVorschlag` in `haiku.ts`) und beim Genehmigen noch einmal die App
 (`aktuelleGrenzen` in `useKiVorschlaege.ts`, mit den Raumwerten von jetzt). Haiku ändert nichts selbst.
@@ -132,7 +146,9 @@ Anthropic: Datenpaket ~25–30 Tsd. Tokens je Lauf → ca. 0,003 $ am Tag, unter
 | Infos des Tages | `index.ts` löscht Infos des Tages bei Wiederholung | Haiku löscht zusätzlich nur seine eigenen offenen Vorschläge/Regel-Ideen desselben Tages → keine Doppelten |
 | `pv-automation`, Planer | lesen die Werte | unverändert; Werte ändern sich nur nach Ulis Ja |
 | Wochenvergleich gegen echte Daten | Probelauf 04.12. mit temporären Tabellen (nichts geschrieben) | 16.–22.11.: 2,28 kWh je Heizgradtag (Vorwoche 1,99, +15 %), Raum-Stunden unter Min 11 statt 224 → **wärmer**; 23.–29.11.: 2,14 (−6 %) → **besser**. Änderungen vor dem 20.11. „unklar“ (Raumdaten reichen nicht so weit zurück) |
-| Prüfungen im Code | Probelauf `pruefeVorschlag` | Normal auf Min begrenzt, PV-Max-Schritt 2 °C, Wirtschaftsraum Min senken verworfen (Zweck), PV-Schwellen-Abstand, Batterie-Grenze verworfen, < 3 Tage verworfen, abgelehnte Regel-Idee gesperrt |
+| Prüfungen im Code | Probelauf `pruefeVorschlag` | Normal auf Min begrenzt, PV-Max-Schritt 2 °C, Wirtschaftsraum Min senken verworfen (Zweck), PV-Schwellen-Abstand, < 3 Tage verworfen, abgelehnte Regel-Idee gesperrt; Nacht bis 08:00 → 07:00 (Schritt 1 h), Mikro-Budget an → aus, Batterie 80 → 65 % (Schritt 15 %) |
+| an/aus und Uhrzeiten | Genehmigen | App wandelt 1/0 in an/aus und 21,5 in „21:30“, Vergleich mit dem aktuellen Wert wie bisher (`sameValue`) |
+| Batterie-Grenze | zwei Quellen | Haiku-Vorschlag und 21-Uhr-Empfehlung können beide kommen; Genehmigen schreibt bei beiden nur `battery-soc-decision`, ein offener Vorschlag sperrt den anderen nicht – Uli sieht beide nebeneinander |
 
 ## 5. Prüfplan – bringt Haiku etwas?
 
