@@ -136,7 +136,7 @@ Deno.serve(async (req) => {
         .gte('tag', addDays(gestern, -30)).lte('tag', gestern),
       sb.from('ai_parameter_whitelist').select('parameter_key, scope, min_value, max_value, autonomy_level').eq('enabled', true),
       sb.from('heating_settings').select('max_grid_heating_power_w, nacht_frueh_aus, nacht_frueh_aus_seit').limit(1).maybeSingle(),
-      sb.from('rooms').select('id, name, eco_temp, comfort_temp, wait_min_temp, heating_power_w, automation_enabled'),
+      sb.from('rooms').select('id, name, eco_temp, comfort_temp, wait_min_temp, heating_power_w, automation_enabled, zweck'),
       sb.from('ki_vorschlaege').select('*').gte('created_at', new Date(Date.now() - 60 * 86400000).toISOString()),
       sb.from('energie_tag').select('tag, heizung_kwh, stunden').gte('tag', addDays(gestern, -60)).lte('tag', gestern),
     ]);
@@ -151,6 +151,9 @@ Deno.serve(async (req) => {
     const tb = new Map<string, any>(((tbRows ?? []) as any[]).map((r) => [String(r.tag), r]));
     const wl = new Map<string, any>(((wlRows ?? []) as any[]).filter((w) => w.autonomy_level === 'suggest').map((w) => [w.parameter_key, w]));
     const raumById = new Map<string, any>(((rooms ?? []) as any[]).map((r) => [r.id, r]));
+    // 04.12.2026 (Uli lehnte „Wirtschaftsraum: Min senken“ zweimal ab – Pflanzen, Zitronenbaum, Kaffeepflanzen):
+    // Steht im Zweck „Min nicht senken“, schlagen die Regeln dort nie ein tieferes Min vor (wie Haiku seit v2).
+    const minSenkenVerboten = (r: any) => /min nicht senken/i.test(String(r?.zweck ?? ''));
     const vorhanden = (alte ?? []) as any[];
     // Heizstrom je Tag (energie_tag, nur volle Tage) – für kWh je Heizgradtag im Wirkungsbericht
     const heiz = new Map<string, number>(((etRows ?? []) as any[])
@@ -255,6 +258,7 @@ Deno.serve(async (req) => {
       for (const r of (rooms ?? []) as any[]) {
         if (r.automation_enabled === false || r.eco_temp == null || r.wait_min_temp == null) continue;
         if (kandidaten.some((k) => k.parameter_key === 'wait_min_temp' && k.room_id === r.id)) continue;
+        if (minSenkenVerboten(r)) continue;
         const eco = Number(r.eco_temp), alt = Number(r.wait_min_temp);
         const neu = Math.max(alt - 0.5, eco - 2, Number(wlU.min_value ?? 0));
         if (neu >= alt || sperre('wait_min_temp', r.id)) continue;
@@ -296,6 +300,7 @@ Deno.serve(async (req) => {
       for (const r of (rooms ?? []) as any[]) {
         if (r.automation_enabled === false || r.eco_temp == null || r.wait_min_temp == null) continue;
         if (kandidaten.some((k) => k.parameter_key === 'wait_min_temp' && k.room_id === r.id)) continue;
+        if (minSenkenVerboten(r)) continue;
         const eco = Number(r.eco_temp), alt = Number(r.wait_min_temp);
         if (eco - alt > 1.0) continue;                                   // genug Spielraum
         const neu = Math.max(alt - 1, eco - 2, Number(wlU.min_value ?? 0));

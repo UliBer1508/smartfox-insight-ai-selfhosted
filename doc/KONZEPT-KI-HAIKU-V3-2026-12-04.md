@@ -172,3 +172,10 @@ wöchentlich als Wächter genutzt (wie im Konzept vom 26.11.).
    `select tag, ok, befunde, vorschlag, hinweis, antwort->'angenommen' from ki_haiku_lauf order by tag desc limit 1;`
    und KI › Zu entscheiden ansehen.
 4. Montag 07.12. 10:30: erster regulärer Wochenvergleich (Woche 30.11.–06.12.).
+
+## 7. Nachtrag 04.12.2026: feste Regeln beachten den Zweck
+
+Uli hat „Wirtschaftsraum: Min senken“ am 25.11. und 04.12. abgelehnt (Pflanzen: Zitronenbaum, Kaffeepflanzen). Der
+Vorschlag kam nicht von Haiku, sondern von den festen Regeln 4 und 5 in `ki-tagesanalyse`, die den Zweck je Raum nicht
+lasen und nach 7 Tagen Sperre wieder vorschlugen. Jetzt überspringen Regel 4 und 5 jeden Raum, in dessen `rooms.zweck`
+„Min nicht senken“ steht – wie Haiku seit v2.
