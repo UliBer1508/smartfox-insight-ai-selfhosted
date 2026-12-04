@@ -11,10 +11,25 @@ import { HaikuSchalter } from './HaikuSchalter';
 
 const fmt = (v: number | null | undefined, einheit: string) => {
   if (v == null) return '–';
-  const n = einheit === '°C' ? v.toFixed(1).replace('.', ',') : String(Math.round(v));
-  return `${n} ${einheit}`;
+  if (einheit === 'an/aus') return v >= 0.5 ? 'an' : 'aus';
+  if (einheit === 'Uhr') { const m = Math.round(v * 60); return `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')} Uhr`; }
+  // 04.12.2026: Werte ohne Einheit (Planer-Gewicht 0,6) und Zehntel-Grad (Abschalten bei Ziel + 0,3 °C) nicht runden
+  const n = einheit === '°C' ? v.toFixed(1).replace('.', ',')
+    : Number.isInteger(v) ? String(v) : String(Math.round(v * 100) / 100).replace('.', ',');
+  return einheit ? `${n} ${einheit}` : n;
 };
-const schritt = (einheit: string) => (einheit === '°C' ? 0.5 : einheit === 'W' ? 100 : 5);
+// Raster je Wert (wie die Prüfung in haiku.ts); sonst nach Einheit
+const RASTER: Record<string, number> = {
+  wait_min_temp: 0.5, eco_temp: 0.5, comfort_temp: 0.5, priority: 1, heating_power_w: 50, max_grid_heating_power_w: 250,
+  planer_gewicht_ziel: 0.1, pv_surplus_threshold_on: 50, pv_surplus_threshold_off: 50, min_switch_interval_min: 5,
+  ziel_abschalt_ueber_c: 0.1, nacht_spitze_ueber_ziel_c: 0.1, min_vorlauf_c: 0.1, komfort_puffer_batterie_voll_w: 50,
+  presence_lead_hours: 1, cap_keep_max_min: 15,
+  heating_min_battery_soc: 5, battery_night_reserve_pct: 5, battery_gate_floor_delta: 0.5, battery_gate_max_power_w: 100,
+  battery_buffer_bonus_w: 100, min_deckel_w: 250, power_budget_tolerance_w: 50, micro_heat_duration_min: 1,
+  room_rotation_minutes: 5, min_room_pause_minutes: 5, floor_heating_response_hours: 0.5,
+  night_start_time: 0.5, night_end_time: 0.5,
+};
+const schritt = (v: KiVorschlag) => RASTER[v.parameter_key ?? ''] ?? (v.einheit === '°C' ? 0.5 : v.einheit === 'W' ? 100 : 5);
 const datum = (iso: string) => new Date(`${iso.slice(0, 10)}T12:00:00`).toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit' });
 
 function VorschlagKarte({ v, nummer, onJa, onNein }: {
@@ -26,6 +41,7 @@ function VorschlagKarte({ v, nummer, onJa, onNein }: {
   const [busy, setBusy] = useState(false);
   const [details, setDetails] = useState(false);
   const rueck = v.art === 'ruecknahme';
+  const regel = v.art === 'regel';
   const run = async (f: () => Promise<void>) => { setBusy(true); try { await f(); } finally { setBusy(false); } };
   const eigener = Number(String(wert).replace(',', '.'));
 
@@ -35,8 +51,9 @@ function VorschlagKarte({ v, nummer, onJa, onNein }: {
         <h3 className="text-lg font-semibold leading-snug">
           {rueck ? v.titel : `${nummer} · ${v.titel}`}
           {v.quelle === 'haiku' && <span className="ml-2 align-middle rounded bg-violet-100 px-2 py-0.5 text-xs font-medium text-violet-800 dark:bg-violet-950 dark:text-violet-200">Haiku</span>}
+          {regel && <span className="ml-2 align-middle rounded bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-950 dark:text-amber-200">Regel-Idee</span>}
         </h3>
-        {v.was && <p className="text-[15px] leading-relaxed"><strong>Was sich ändert:</strong> {v.was}</p>}
+        {v.was && <p className="text-[15px] leading-relaxed"><strong>{regel ? 'Welche Regel sich ändert:' : 'Was sich ändert:'}</strong> {v.was}</p>}
         {v.warum && <p className="text-[15px] leading-relaxed"><strong>Warum:</strong> {v.warum}</p>}
         {v.wirkung_text && <p className="text-[15px] leading-relaxed"><strong>Was es bringt – und kostet:</strong> {v.wirkung_text}</p>}
         {v.details && (
@@ -45,12 +62,19 @@ function VorschlagKarte({ v, nummer, onJa, onNein }: {
             {details && <p className="mt-1 leading-relaxed">{v.details}</p>}
           </div>
         )}
-        {!aendern ? (
+        {regel ? (
+          <div className="flex flex-wrap gap-2 pt-1">
+            <Button size="lg" disabled={busy} onClick={() => run(() => onJa())}>Ja, einbauen lassen</Button>
+            <Button size="lg" variant="outline" disabled={busy} onClick={() => run(onNein)}>Nein</Button>
+          </div>
+        ) : !aendern ? (
           <div className="flex flex-wrap gap-2 pt-1">
             <Button size="lg" disabled={busy} onClick={() => run(() => onJa())}>
               {rueck ? `Ja, zurück auf ${fmt(v.neu_wert, v.einheit)}` : 'Ja, übernehmen'}
             </Button>
-            <Button size="lg" variant="outline" disabled={busy} onClick={() => setAendern(true)}>Anderen Wert</Button>
+            {!['an/aus', 'Uhr'].includes(v.einheit) && (
+              <Button size="lg" variant="outline" disabled={busy} onClick={() => setAendern(true)}>Anderen Wert</Button>
+            )}
             <Button size="lg" variant="outline" disabled={busy} onClick={() => run(onNein)}>{rueck ? 'Nein, so lassen' : 'Nein'}</Button>
           </div>
         ) : (
@@ -58,7 +82,7 @@ function VorschlagKarte({ v, nummer, onJa, onNein }: {
             <div className="space-y-1.5">
               <Label htmlFor={`wert-${v.id}`}>Dein Wert in {v.einheit} ({fmt(v.min_wert, v.einheit)} bis {fmt(v.max_wert, v.einheit)})</Label>
               <Input id={`wert-${v.id}`} className="w-36 h-12 text-base" inputMode="decimal" type="number"
-                step={schritt(v.einheit)} min={v.min_wert ?? undefined} max={v.max_wert ?? undefined}
+                step={schritt(v)} min={v.min_wert ?? undefined} max={v.max_wert ?? undefined}
                 value={wert} onChange={(e) => setWert(e.target.value)} />
             </div>
             <Button size="lg" disabled={busy || !Number.isFinite(eigener)} onClick={() => run(() => onJa(eigener))}>
@@ -93,7 +117,8 @@ export function ZuEntscheiden() {
   const ja = (v: KiVorschlag) => async (wert?: number) => {
     const err = await genehmigen(v, wert);
     if (err) toast.error(`Nicht übernommen: ${err}`);
-    else toast.success('Übernommen. Ich schaue mir die Wirkung die nächsten 3 Tage an.');
+    else if (v.art === 'regel') toast.success('Genehmigt. Claude baut die Regel ein – danach misst der Wochenvergleich die Wirkung.');
+    else toast.success('Übernommen. Erster Bericht nach 3 Tagen, das Urteil nach 7 Tagen im Wochenvergleich.');
   };
   const nein = (v: KiVorschlag) => async () => {
     const err = await ablehnen(v);

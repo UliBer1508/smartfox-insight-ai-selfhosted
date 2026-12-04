@@ -32,6 +32,8 @@ const KINDS: { key: string; label: string; cls: string }[] = [
   { key: 'anwesenheit', label: 'Anwesenheit', cls: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' },
   { key: 'thermostat', label: 'Thermostat', cls: 'bg-rose-500/10 text-rose-600 dark:text-rose-300' },
   { key: 'fehler', label: 'Fehler', cls: 'bg-destructive text-destructive-foreground' },
+  // 04.12.2026: Wochenvergleich (SQL 64) schreibt einmal pro Woche ein Ergebnis
+  { key: 'ki', label: 'KI', cls: 'bg-violet-500/10 text-violet-700 dark:text-violet-300' },
 ];
 const kindMeta = (k: string) => KINDS.find((x) => x.key === k) ?? { key: k, label: k, cls: 'bg-muted text-muted-foreground' };
 
