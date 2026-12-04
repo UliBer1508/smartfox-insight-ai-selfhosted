@@ -59,7 +59,10 @@ export function buildFindings(a: DayAnalysis, settings: HeatingSettings, whiteli
     const thrOff = Number(settings.pv_surplus_threshold_off ?? 200);
     const minPower = a.coldExport.minColdRoomPowerW ?? 0;
     const median = a.coldExport.medianExportW;
-    const wl = wlFor(whitelist, 'pv_surplus_threshold_on');
+    // 04.12.2026: Die PV-Schwellen sind seit SQL 64 in der Whitelist freigegeben, damit Haiku sie vorschlagen kann.
+    // Vorschläge dazu kommen nur noch an einer Stelle (KI › Zu entscheiden, mit Wirkungsbericht und Wochenvergleich) –
+    // hier bleibt der Befund, aber ohne eigenen Übernehmen-Knopf (sonst zwei Wege für dieselbe Änderung).
+    const wl: WhitelistRow | undefined = undefined;
 
     if (median < thrOn && median >= 0.8 * minPower) {
       // Überschuss hätte für den kleinsten wartenden Raum gereicht, lag aber unter der Einschaltschwelle.

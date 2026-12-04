@@ -519,6 +519,16 @@ Zuletzt erneuert 15.11.2026, nächste Erneuerung ca. **15.05.2027**. Ablauf und 
 ### KI › Zu entscheiden (seit 04.11.2026)
 Alle Vorschläge an einem Platz, in einfachen Worten (Konzept KI-Vorschläge §9). **`ki-tagesanalyse`** (täglich 10:00 über `analysis-scheduler`, nach der Tagesnote 09:55) schreibt `ki_tagespaket` (Rückblick auf gestern) und `ki_vorschlaege`: drei feste Regeln über 7 Tage (Untergrenze je Raum, Heizleistung ohne Sonne, Estrich laden bis je Raum), nur Whitelist-Werte (SQL 20), nur bei ≥ 3 passenden Tagen, höchstens 3 am Tag; 3 Tage nach jeder Genehmigung Wirkungsbericht über die Tagesnote, bei Verschlechterung Rücknahme-Frage. Tageswerte je Raum aus `ki_raum_tag(p_tag)`. Die Batterie-Empfehlung erscheint im selben Format; geschrieben wird sie weiterhin nur über `battery-soc-decision` (jetzt auch mit eigenem Wert). Seit 06.11.2026 schlägt auch die Leistungsmessung (`measure-room-power`, 09:30) Raumleistungen vor (`heating_power_w`). Die stündlichen Gemini-Vorschläge (`ai-parameter-advisor-15min`) sind seit SQL 21 abgeschaltet. **Die KI ändert nichts selbst.**
 
+### Haiku prüft mit (seit 26.11.2026; v3 seit 04.12.2026)
+Am Ende von `ki-tagesanalyse` liest Haiku (`claude-haiku-5-5`, Schalter `system_settings.ki_haiku`) alle Daten (30 Tage
+je Raum, Haus, Abwesenheit, Gegenrechnung, Wochenvergleiche) und schlägt bis zu **3 Werte** aus der Whitelist (Stufe
+„suggest“, SQL 64: Min, Normal, PV-Max, Priorität, Leistung je Raum; Höchstleistung ohne Sonne, Planer, PV-Schwellen,
+Abschalten/Nacht/Vorlauf, Puffer, Vorlauf vor Rückkehr, Leistung behalten) und **1 Regel-Idee** vor, dazu höchstens
+3 neue Hinweise (Thema nicht in den letzten 7 Tagen gemeldet). Keine Batterie-Grenzen. **Wochenvergleich** jeden Montag
+10:30 (`ki_wochen_vergleich_rechnen`, pg_cron `ki-wochenvergleich`): Netz+Batterie-Heizstrom je Heizgradtag und
+Raum-Stunden unter Min gegen Vorwoche und gegen die Woche vor v3; jede genehmigte Änderung 7 Tage vor/nach
+(`ki_vorschlaege.wirkung_woche`). `doc/KONZEPT-KI-HAIKU-V3-2026-12-04.md`.
+
 ### Architektur-Grenze
 **AI empfiehlt Setpoints und verschiebt Schwellen — Kern-Budget-Logik (§4–8) ist die finale Filter.** AI kann Reward-Funktion nicht selbst korrigieren.
 
@@ -695,6 +705,13 @@ Trigger `protect_rooms_sensitive_columns`: anon kann NICHT `tuya_device_id` / `l
 ## 20. Changelog
 
 > **REGEL:** Bei JEDER Änderung hier dokumentieren — Datum, was, warum.
+
+### 2026-12-04 — Haiku v3: alle einstellbaren Werte, Regel-Ideen, Wochenvergleich
+- Uli: „Du hattest die Aufgabe, mit Haiku eine KI mit Intelligenz einzubauen, die unsere Planung verbessern soll.“ Haiku v2 durfte nur 3 Werte vorschlagen (Vorgabe von Claude im Konzept 26.11.) → 7 Läufe, 0 Vorschläge, 13 Hinweise, meist Wiederholungen.
+- SQL 64: Whitelist um Normal, PV-Max, Priorität und 10 Hauswerte erweitert (nur Vorschlag); `ki_vorschlaege.umgesetzt_at`/`wirkung_woche`; `ki_wochen_vergleich` + `ki_wochen_vergleich_rechnen()` (Montag 10:30, reines SQL); `ki_haiku_bilanz` mit Regel-Ideen und Wochen.
+- `haiku.ts`: bis 3 Vorschläge + 1 Regel-Idee + 3 Hinweise, Prüfung aller Grenzen/Abhängigkeiten, Themen gegen Wiederholung, Wochenvergleich als Daten. `index.ts`: Labels, Sparlogik nur für passende Werte.
+- App: Regel-Ideen in Zu entscheiden, Prioritäts-Tausch, Wochenvergleich in der Haiku-Karte, Analyse-Knopf „PV: Heizen ab“ entfernt (nur noch ein Weg), Protokoll-Art „KI“.
+- Supabase-Last: ≤ 7 kleine Zeilen am Tag, 1 Zeile je Woche, ~4 s Rechenzeit je Woche. Doku: `doc/KONZEPT-KI-HAIKU-V3-2026-12-04.md`.
 
 ### 2026-11-25 — Tagesenergie zeitgewichtet (Faktor-10-Fehler)
 - `get_weekly_energy_summary` rechnete mit 120 Messungen/h (30-s-Takt); seit 08.07.2026 kommt `energy_readings` alle 300 s → PV, Netzbezug, Einspeisung in `daily_pattern_scores` um Faktor 10 zu klein (entdeckt über ÖMAG-Gutschrift September).

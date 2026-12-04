@@ -33,7 +33,27 @@ const LABEL: Record<string, string> = {
   wait_min_temp: 'Min',
   max_grid_heating_power_w: 'Heizleistung ohne Sonne',
   heating_min_battery_soc: 'Batterie-Grenze fürs Heizen',
+  // 04.12.2026: Werte, die Haiku v3 vorschlagen darf (SQL 64)
+  eco_temp: 'Normal',
+  comfort_temp: 'PV-Max',
+  priority: 'Priorität',
+  heating_power_w: 'Heizleistung',
+  planer_gewicht_ziel: 'Planer sparsamer ↔ wärmer',
+  pv_surplus_threshold_on: 'PV: Heizen ab',
+  pv_surplus_threshold_off: 'PV: Stoppen unter',
+  min_switch_interval_min: 'Mindest-Heizdauer',
+  ziel_abschalt_ueber_c: 'Abschalten bei Ziel +',
+  nacht_spitze_ueber_ziel_c: 'Nachts höchstens Ziel +',
+  min_vorlauf_c: 'Vorlauf vor Min',
+  komfort_puffer_batterie_voll_w: 'Puffer bei voller Batterie',
+  presence_lead_hours: 'Vorlauf vor Rückkehr',
+  cap_keep_max_min: 'Leistung behalten',
 };
+// Werte, bei denen „kleiner“ heißt: weniger heizen → Wirkung am Heizstrom je Heizgradtag messen.
+// Bei allen anderen (z. B. PV-Schwellen, Priorität) misst der 3-Tage-Bericht die Tagesnote; das Urteil über den
+// Heizstrom kommt aus dem Wochenvergleich (7 Tage vorher/nachher, SQL 64).
+const SPAR_WENN_KLEINER = new Set(['wait_min_temp', 'eco_temp', 'max_grid_heating_power_w', 'heating_power_w',
+  'planer_gewicht_ziel', 'ziel_abschalt_ueber_c', 'nacht_spitze_ueber_ziel_c', 'min_vorlauf_c', 'presence_lead_hours']);
 
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
@@ -372,7 +392,7 @@ Deno.serve(async (req) => {
         return xs.length >= 2 && sg > 0 ? xs.reduce((s, x) => s + x.h, 0) / sg : null;
       };
       let khVor = kh([1, 2, 3].map((i) => addDays(d, -i))), khNach = kh([1, 2, 3].map((i) => addDays(d, i)));
-      const spar = v.alt_wert != null && wert < Number(v.alt_wert);
+      const spar = SPAR_WENN_KLEINER.has(v.parameter_key) && v.alt_wert != null && wert < Number(v.alt_wert);
       // 17.11.2026: Min je Raum → die Nächte dieses Raums vergleichen (Heiz-kWh je Heizgradtag, Min gehalten?)
       let nachtText = '';
       if (spar && v.parameter_key === 'wait_min_temp' && v.room_id) {

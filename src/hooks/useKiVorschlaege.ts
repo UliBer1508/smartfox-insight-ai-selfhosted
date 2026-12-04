@@ -12,7 +12,7 @@ import { applyParameterValue, loadWhitelist } from '@/lib/aiParameters';
 export interface KiVorschlag {
   id: string;
   quelle: 'tagesanalyse' | 'batterie' | 'rueckblick' | 'haiku';
-  art: 'vorschlag' | 'ruecknahme' | 'info';
+  art: 'vorschlag' | 'ruecknahme' | 'info' | 'regel';
   titel: string;
   was: string | null;
   warum: string | null;
@@ -65,7 +65,7 @@ function batterieAlsVorschlag(s: any): KiVorschlag {
  */
 function aktuelleGrenzen(
   v: KiVorschlag,
-  raum: { eco_temp: number | null; comfort_temp: number | null } | undefined,
+  raum: { eco_temp: number | null; comfort_temp: number | null; wait_min_temp?: number | null } | undefined,
   wl: { min_value: number | null; max_value: number | null } | undefined,
 ): { min_wert: number | null; max_wert: number | null } {
   const wlMin = wl?.min_value != null ? Number(wl.min_value) : -Infinity;
@@ -77,6 +77,14 @@ function aktuelleGrenzen(
   if (v.parameter_key === 'wait_min_temp' && raum?.eco_temp != null) {
     const e = Number(raum.eco_temp);
     return { min_wert: Math.max(e - 2, wlMin), max_wert: Math.min(e, wlMax) };
+  }
+  // 04.12.2026 (Haiku v3): Normal zwischen Min und PV-Max, PV-Max zwischen Normal und Normal + 4
+  if (v.parameter_key === 'eco_temp' && raum?.wait_min_temp != null && raum?.comfort_temp != null) {
+    return { min_wert: Math.max(Number(raum.wait_min_temp), wlMin), max_wert: Math.min(Number(raum.comfort_temp), wlMax) };
+  }
+  if (v.parameter_key === 'comfort_temp' && raum?.eco_temp != null) {
+    const e = Number(raum.eco_temp);
+    return { min_wert: Math.max(e, wlMin), max_wert: Math.min(e + 4, wlMax) };
   }
   return { min_wert: v.min_wert, max_wert: v.max_wert };
 }
@@ -97,7 +105,7 @@ export function useKiVorschlaege(pollMs = 60_000) {
       supabase.from('battery_soc_suggestions').select('*').eq('status', 'pending').order('created_at', { ascending: false }).limit(1),
       db.from('ki_tagespaket').select('*').order('tag', { ascending: false }).limit(1),
       supabase.from('system_settings').select('value').eq('key', 'battery_soc_suggestion_last').maybeSingle(),
-      supabase.from('rooms').select('id, eco_temp, comfort_temp'),
+      supabase.from('rooms').select('id, eco_temp, comfort_temp, wait_min_temp'),
       loadWhitelist(),
     ]);
     const raumMap = new Map<string, any>(((rm.data ?? []) as any[]).map((r) => [r.id, r]));
@@ -128,11 +136,20 @@ export function useKiVorschlaege(pollMs = 60_000) {
 
   /** Ja / Anderer Wert. Gibt eine Fehlermeldung zurück oder null. */
   const genehmigen = useCallback(async (v: KiVorschlag, wert?: number, notiz?: string): Promise<string | null> => {
+    // 04.12.2026 (Haiku v3): Regel-Idee – nichts wird geschrieben; Claude baut sie ein und setzt umgesetzt_at.
+    // Ab dann misst der Wochenvergleich (SQL 64) die Wirkung.
+    if (v.art === 'regel') {
+      const { error } = await db.from('ki_vorschlaege').update({ status: 'genehmigt', entschieden_at: new Date().toISOString(), notiz: notiz ?? null }).eq('id', v.id);
+      if (error) return error.message;
+      await db.rpc('protokoll_add', { p_kind: 'ki', p_room: null, p_title: `Regel-Idee genehmigt: ${v.titel}`, p_detail: v.was ?? null });
+      await load();
+      return null;
+    }
     const ziel = wert ?? Number(v.neu_wert);
     let grenzen = { min_wert: v.min_wert, max_wert: v.max_wert };
     if (v.scope === 'room' && v.room_id) {
       const [{ data: raum }, wlAktuell] = await Promise.all([
-        supabase.from('rooms').select('eco_temp, comfort_temp').eq('id', v.room_id).maybeSingle(),
+        supabase.from('rooms').select('eco_temp, comfort_temp, wait_min_temp').eq('id', v.room_id).maybeSingle(),
         loadWhitelist(),
       ]);
       grenzen = aktuelleGrenzen(v, (raum ?? undefined) as any, wlAktuell.find((w) => w.parameter_key === v.parameter_key));
@@ -154,8 +171,18 @@ export function useKiVorschlaege(pollMs = 60_000) {
 
     const wl = (await loadWhitelist()).find((w) => w.parameter_key === v.parameter_key && w.scope === v.scope);
     if (!wl) return 'Dieser Wert ist nicht mehr freigegeben (Whitelist).';
+    // Priorität: der Raum, der die neue Priorität bisher hatte, bekommt die alte (Tausch) – sonst doppelte Prioritäten
+    let tausch: { id: string } | null = null;
+    if (v.parameter_key === 'priority' && v.room_id && v.alt_wert != null) {
+      const { data: andere } = await supabase.from('rooms').select('id').eq('priority', Math.round(ziel)).neq('id', v.room_id).limit(1);
+      tausch = ((andere ?? []) as any[])[0] ?? null;
+    }
     const res = await applyParameterValue({ wl, proposed: String(ziel), roomId: v.room_id, expectedCurrent: v.alt_wert });
     if (res.ok === false) return res.error;
+    if (tausch) {
+      const { error } = await supabase.from('rooms').update({ priority: Math.round(Number(v.alt_wert)) } as never).eq('id', tausch.id);
+      if (error) return `Priorität gesetzt, Tausch mit dem anderen Raum fehlgeschlagen: ${error.message}`;
+    }
     const now = new Date().toISOString();
     await db.from('ki_vorschlaege').update({
       status: wert != null && wert !== Number(v.neu_wert) ? 'geaendert' : 'genehmigt',

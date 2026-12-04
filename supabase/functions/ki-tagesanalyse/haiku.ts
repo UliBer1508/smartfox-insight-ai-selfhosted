@@ -1,23 +1,23 @@
-// Haiku-Prüfer (26.11.2026; v2 01.12.2026) – doc/KONZEPT-KI-HAIKU-2026-11-26.md, doc/FIX-HAIKU-V2-BELEGUNG-2026-12-01.md
+// Haiku-Prüfer (26.11.2026; v2 01.12.2026; v3 04.12.2026) – doc/KONZEPT-KI-HAIKU-2026-11-26.md,
+// doc/FIX-HAIKU-V2-BELEGUNG-2026-12-01.md, doc/KONZEPT-KI-HAIKU-V3-2026-12-04.md
 //
 // Läuft am Ende von ki-tagesanalyse, NACH den festen Regeln. Frage: Was kann man besser machen – mit Zahlen?
 //
 // v2 (Uli, 01.12.2026: „Haiku hat seinen Job zu machen und zu prüfen, was man besser machen kann, und dazu alle
-// Daten lesen können.“ – „Unsere KI sollte daraus lernen, wenn ich da bin und nicht da bin.“):
-//   - 30 Tage statt 7, Heizstrom je Raum über den GANZEN Tag in kWh (ki_raum_energie, SQL 62) – vorher nur
-//     Heizminuten 08–22 Uhr ohne Raumleistung (Haiku hielt 100-W-Räume für Großverbraucher)
-//   - Abwesenheits-Kalender, Wärme ohne Heizen am Abend (Kamin/Nutzung), Zweck je Raum (rooms.zweck)
-//   - Hausdaten je Tag: PV, Netz, Einspeisung, Batterie, Heizung, Außentemperatur, kWh je Heizgradtag
-//   - Gegenrechnung Planer gegen Regeln, Vorhersage-Güte des Raummodells, Einstellungen (Batterie-Grenze …)
-//   - vorgerechnet je Raum: anwesend gegen abwesend (kWh je Tag und je Heizgradtag)
-//   - jeder Befund mit Maßnahme und geschätzter Ersparnis in kWh je Woche
-//   - frühere Haiku-Befunde nach Datum sortiert (vorher zufällige Auswahl → Wiederholungen)
+// Daten lesen können.“): 30 Tage Raum-Energie, Abwesenheit, Hausdaten, Gegenrechnung, Zweck je Raum, Ersparnis je Befund.
 //
-// Haiku steuert nichts. Ergebnis:
-//   - höchstens 3 Hinweise (art = info, quelle = haiku) mit Maßnahme und Ersparnis (belege)
-//   - höchstens 1 Vorschlag (art = vorschlag, quelle = haiku) – nur Werte aus der Whitelist (Stufe „suggest“),
-//     geprüft und begrenzt wie die Regel-Vorschläge; Min nie unter Normal − 2, nie in Räumen, deren Zweck es verbietet
-//   - je Lauf eine Zeile in ki_haiku_lauf (Tokens, Dauer, Fehler)
+// v3 (Uli, 04.12.2026: „Du hattest die Aufgabe, mit Haiku eine KI mit Intelligenz einzubauen, die unsere Planung
+// verbessern soll.“ – v2 durfte nur 3 Werte vorschlagen und brachte in 7 Läufen 0 Vorschläge, 13 Hinweise, meist
+// Wiederholungen):
+//   - alle einstellbaren Raum- und Hauswerte (Whitelist Stufe „suggest“, SQL 64): Min, Normal, PV-Max, Priorität,
+//     Leistung je Raum; Höchstleistung ohne Sonne, Planer sparsamer↔wärmer, PV-Schwellen, Mindest-Heizdauer,
+//     Abschalten/Nacht/Vorlauf, Puffer bei voller Batterie, Vorlauf vor Rückkehr, Leistung behalten
+//   - bis zu 3 Wert-Vorschläge + 1 Regel-Idee (Änderung an der Logik, Claude baut sie nach Ulis Ja ein)
+//   - Hinweise mit festem Thema: ein Thema, das in den letzten 7 Tagen schon gemeldet wurde, kommt nicht wieder
+//   - Wochenvergleich (SQL 64) als Daten: was hat gewirkt, was nicht
+//
+// Haiku steuert nichts. Ergebnis je Lauf: höchstens 3 Vorschläge, 1 Regel-Idee, 3 Hinweise in ki_vorschlaege
+// (quelle = haiku) und eine Zeile in ki_haiku_lauf. Last für Supabase: ≤ 7 kleine Zeilen am Tag, kein neuer Zeitplan.
 //
 // Schalter: system_settings.ki_haiku = { aktiv: true|false, modell: 'claude-haiku-5-5' }. Aus = nichts passiert.
 // Fehler von Haiku stoppen die Tagesanalyse nie – die Regel-Ergebnisse sind dann schon geschrieben.
@@ -25,7 +25,32 @@
 const API_URL = 'https://api.anthropic.com/v1/messages';
 const TIMEOUT_MS = 90_000;
 const MAX_INFOS = 3;
+const MAX_VORSCHLAEGE = 3;
+const THEMA_SPERRE_TAGE = 7;   // dasselbe Thema als Hinweis frühestens nach 7 Tagen wieder
+const REGEL_SPERRE_TAGE = 14;  // abgelehnte Regel-Idee (gleiches Thema) frühestens nach 14 Tagen wieder
 const TAGE = 30;
+
+/** Was Haiku vorschlagen darf – Anzeige, Einheit, Raster, größter Schritt je Vorschlag. Grenzen: Whitelist (SQL 64)
+ *  plus die Abhängigkeiten unten (pruefeVorschlag). Batterie-Grenzen fehlen bewusst (eigene Empfehlung 21:00). */
+const WERTE: Record<string, { label: string; einheit: string; raster: number; maxSchritt?: number }> = {
+  wait_min_temp:                  { label: 'Min', einheit: '°C', raster: 0.5, maxSchritt: 1 },
+  eco_temp:                       { label: 'Normal', einheit: '°C', raster: 0.5, maxSchritt: 1 },
+  comfort_temp:                   { label: 'PV-Max', einheit: '°C', raster: 0.5, maxSchritt: 2 },
+  priority:                       { label: 'Priorität', einheit: '', raster: 1, maxSchritt: 1 },   // Tausch mit dem Nachbarn
+  heating_power_w:                { label: 'Heizleistung', einheit: 'W', raster: 50 },
+  max_grid_heating_power_w:       { label: 'Höchstleistung ohne Sonne', einheit: 'W', raster: 250 },
+  planer_gewicht_ziel:            { label: 'Planer: sparsamer ↔ wärmer', einheit: '', raster: 0.1, maxSchritt: 0.5 },
+  pv_surplus_threshold_on:        { label: 'PV: Heizen ab', einheit: 'W', raster: 50 },
+  pv_surplus_threshold_off:       { label: 'PV: Stoppen unter', einheit: 'W', raster: 50 },
+  min_switch_interval_min:        { label: 'Mindest-Heizdauer je Raum', einheit: 'min', raster: 5 },
+  ziel_abschalt_ueber_c:          { label: 'Abschalten bei Ziel +', einheit: '°C', raster: 0.1 },
+  nacht_spitze_ueber_ziel_c:      { label: 'Nachts höchstens Ziel +', einheit: '°C', raster: 0.1 },
+  min_vorlauf_c:                  { label: 'Vorlauf vor Min', einheit: '°C', raster: 0.1 },
+  komfort_puffer_batterie_voll_w: { label: 'Puffer bei voller Batterie', einheit: 'W', raster: 50 },
+  presence_lead_hours:            { label: 'Vorlauf vor Rückkehr', einheit: 'h', raster: 1 },
+  cap_keep_max_min:               { label: 'Wer heizt, behält Leistung höchstens', einheit: 'min', raster: 15 },
+};
+const RAUM_SPALTE: Record<string, string> = { wait_min_temp: 'wait_min_temp', eco_temp: 'eco_temp', comfort_temp: 'comfort_temp', priority: 'priority', heating_power_w: 'heating_power_w' };
 
 export interface HaikuKontext {
   gestern: string;
@@ -40,90 +65,108 @@ export interface HaikuKontext {
   sperre: (key: string, roomId: string | null) => boolean;
 }
 
+const VORSCHLAG_ITEM = {
+  type: 'object',
+  properties: {
+    parameter_key: { type: 'string', description: 'Schlüssel aus "erlaubte_werte".' },
+    raum: { type: ['string', 'null'], description: 'Raumname genau wie in den Daten, bei Hauswerten null.' },
+    neu_wert: { type: 'number' },
+    titel: { type: 'string', description: 'Kurze Frage an Uli, z. B. „Wohnzimmer: Normal auf 20,5 °C?“' },
+    was: { type: 'string', description: 'Was sich ändert, alter → neuer Wert, in einfachen Worten.' },
+    warum: { type: 'string', description: 'Welche Zahlen an welchen Tagen (TT.MM.) dafür sprechen.' },
+    wirkung_text: { type: 'string', description: 'Was es bringt und was es kostet (Komfort, Netzstrom, PV).' },
+    einsparung_kwh_woche: { type: ['number', 'null'] },
+    tage_basis: { type: 'integer', description: 'An wie vielen Tagen das Muster auftrat (mindestens 3).' },
+    thema: { type: 'string', description: 'Kurzer fester Schlüssel, z. B. "wohnzimmer-normal".' },
+  },
+  required: ['parameter_key', 'raum', 'neu_wert', 'titel', 'was', 'warum', 'wirkung_text', 'einsparung_kwh_woche', 'tage_basis', 'thema'],
+};
+
 const BERICHT_TOOL = {
   name: 'bericht',
   description: 'Ergebnis der täglichen Prüfung. Immer genau einmal aufrufen.',
   input_schema: {
     type: 'object',
     properties: {
-      befunde: {
-        type: 'array', maxItems: MAX_INFOS,
-        description: 'Die wichtigsten Verbesserungen, sortiert nach Ersparnis. Leer lassen, wenn es nichts Neues gibt.',
-        items: {
-          type: 'object',
-          properties: {
-            titel: { type: 'string', description: 'Ein bis zwei Sätze für Uli: was fällt auf, mit Zahlen und Tagen (TT.MM.).' },
-            massnahme: { type: 'string', description: 'Was konkret geändert werden soll (Wert, Raum, Einstellung oder was Uli tun/prüfen soll).' },
-            einsparung_kwh_woche: { type: ['number', 'null'], description: 'Geschätzte Ersparnis Heizstrom in kWh je Woche (Rechnung im Beleg). null, wenn es um Komfort/Sicherheit geht.' },
-            beleg: { type: 'string', description: 'Rechnung in einem Satz: aus welchen Zahlen die Ersparnis folgt.' },
-            tage: { type: 'integer', description: 'An wie vielen Tagen/Nächten das Muster auftrat.' },
-          },
-          required: ['titel', 'massnahme', 'einsparung_kwh_woche', 'beleg', 'tage'],
-        },
+      vorschlaege: {
+        type: 'array', maxItems: MAX_VORSCHLAEGE,
+        description: 'Bis zu 3 Wert-Änderungen aus "erlaubte_werte", nach Ersparnis sortiert. Das ist dein Hauptergebnis.',
+        items: VORSCHLAG_ITEM,
       },
-      vorschlag: {
+      regel_vorschlag: {
         type: ['object', 'null'],
-        description: 'Höchstens EIN Wert-Vorschlag, nur aus "erlaubte_werte", nur wenn mindestens 3 Tage dafür sprechen. Sonst null.',
+        description: 'Höchstens EINE Idee, wie die Steuerlogik (Regeln/Planer) geändert werden soll – nur, wenn kein erlaubter Wert das Problem lösen kann. Sonst null.',
         properties: {
-          parameter_key: { type: 'string' },
-          raum: { type: ['string', 'null'], description: 'Raumname genau wie in den Daten, bei Hauswerten null.' },
-          neu_wert: { type: 'number' },
-          titel: { type: 'string' },
-          was: { type: 'string' },
-          warum: { type: 'string' },
+          thema: { type: 'string' },
+          titel: { type: 'string', description: 'Kurze Frage an Uli.' },
+          was: { type: 'string', description: 'Welche Regel sich wie ändern soll – so genau, dass ein Programmierer sie einbauen kann.' },
+          warum: { type: 'string', description: 'Zahlen und Tage, die dafür sprechen.' },
           wirkung_text: { type: 'string' },
           einsparung_kwh_woche: { type: ['number', 'null'] },
           tage_basis: { type: 'integer' },
         },
-        required: ['parameter_key', 'raum', 'neu_wert', 'titel', 'was', 'warum', 'wirkung_text', 'einsparung_kwh_woche', 'tage_basis'],
+        required: ['thema', 'titel', 'was', 'warum', 'wirkung_text', 'einsparung_kwh_woche', 'tage_basis'],
+      },
+      befunde: {
+        type: 'array', maxItems: MAX_INFOS,
+        description: 'Nur NEUE Beobachtungen ohne passenden Wert (z. B. Uli soll vor Ort etwas prüfen). Leer lassen, wenn es nichts Neues gibt.',
+        items: {
+          type: 'object',
+          properties: {
+            thema: { type: 'string', description: 'Kurzer fester Schlüssel, z. B. "toilette-fuehler". Gleiches Problem = gleiches Thema.' },
+            titel: { type: 'string', description: 'Ein bis zwei Sätze für Uli: was fällt auf, mit Zahlen und Tagen (TT.MM.).' },
+            massnahme: { type: 'string', description: 'Was Uli tun oder prüfen soll.' },
+            einsparung_kwh_woche: { type: ['number', 'null'] },
+            beleg: { type: 'string', description: 'Rechnung in einem Satz.' },
+            tage: { type: 'integer' },
+          },
+          required: ['thema', 'titel', 'massnahme', 'einsparung_kwh_woche', 'beleg', 'tage'],
+        },
       },
       plateau: {
         type: 'boolean',
-        description: 'true, wenn die letzten Wochen kaum noch Verbesserung zeigen und Haiku nur noch als Wächter nötig ist.',
+        description: 'true, wenn die Wochenvergleiche kaum noch Verbesserung zeigen und Haiku nur noch als Wächter nötig ist.',
       },
     },
-    required: ['befunde', 'vorschlag', 'plateau'],
+    required: ['vorschlaege', 'regel_vorschlag', 'befunde', 'plateau'],
   },
 };
 
-const SYSTEM = `Du bist der Prüfer einer PV-gesteuerten Elektro-Fußbodenheizung (Haus Venediger, Österreich, 12 Räume,
-Thermostate). Feste Regeln und ein Planer steuern. Deine Aufgabe: finde, was man besser machen kann, um Heizstrom zu
-sparen, ohne Komfort und Sicherheit zu verletzen – und rechne die Ersparnis in kWh je Woche aus.
+const SYSTEM = `Du verbesserst die Steuerung einer PV-gesteuerten Elektro-Fußbodenheizung (Haus Venediger, Österreich,
+12 Räume, Thermostate). Feste Regeln und ein Planer steuern. Deine Aufgabe: Stellschrauben finden, mit denen weniger
+Heizstrom aus Netz und Batterie gebraucht wird und PV-Überschuss besser genutzt wird – ohne Komfort und Sicherheit zu
+verletzen – und sie als konkrete Vorschläge mit Ersparnis in kWh je Woche einreichen. Uli entscheidet über jeden Vorschlag.
 
 Grundsätze des Hauses (nie dagegen vorschlagen):
 - Min je Raum wird NIE unterschritten – auch nicht bei Abwesenheit oder unbenutzten Räumen. Unbenutzt heißt: auf Min.
-- Je Raum drei Temperaturen: Min, Normal, PV-Überschuss (Maximum). Der Estrich ist der Wärmespeicher, er wird
-  tagsüber mit PV geladen, nachts wird nur Min gehalten. Nachtende ist 08:00.
+- Je Raum drei Temperaturen: Min ≤ Normal ≤ PV-Max. Der Estrich ist der Wärmespeicher, er wird tagsüber mit PV bis
+  PV-Max geladen, nachts wird nur Min gehalten. Nachtende ist 08:00.
 - Ziel: so wenig Netzstrom wie möglich, PV-Überschuss zu 100 % nutzen. Fester Stromtarif (~21,5 ct/kWh).
-- Wir steuern nur die Thermostate. Batterie-Laden, Warmwasser und Auto regelt der Smartfox. Einstellbar ist nur,
-  ab welchem Batterie-Ladestand an Sonnentagen geheizt wird (heating_min_battery_soc).
-- Beachte "zweck" je Raum (z. B. Pflanzen, Feuchtigkeit: dort Min nicht senken).
-- So wirkt Abwesenheit (Kalender) heute: tagsüber wird Min statt Normal gehalten, PV-Überschuss heizt trotzdem bis
-  PV-Max, nachts gilt ohnehin Min. Ist in einem Raum Min = Normal, spart Abwesenheit dort NICHTS – dann ist Min der Hebel.
-- Heizen bis PV-Max mit echtem PV-Überschuss ist gewollt (Estrich als Speicher), das ist keine Verschwendung.
-  Sparen zählt beim Heizen aus Netz und Batterie ("heiz_netz", "heiz_batt" je Tag).
+- Wir steuern nur die Thermostate. Batterie-Laden, Warmwasser und Auto regelt der Smartfox. Die Batterie-Grenze hat
+  eine eigene tägliche Empfehlung – dafür keine Vorschläge.
+- Beachte "zweck" je Raum. Steht dort, dass ein Vergleich kein Befund ist oder Min nicht gesenkt werden darf, gilt das.
+- Abwesenheit (Kalender): tagsüber wird Min statt Normal gehalten, PV-Überschuss heizt trotzdem bis PV-Max, nachts Min.
+- Heizen bis PV-Max mit echtem PV-Überschuss ist gewollt. Sparen zählt beim Heizen aus Netz und Batterie
+  ("heiz_netz", "heiz_batt" je Tag).
 
 So arbeitest du:
-- Wichtigste Frage: Wo geht der Heizstrom hin (kwh je Raum und Tag), und wo ließe er sich sparen?
-- Anwesenheit: "abwesend_h" je Tag kommt aus Ulis Kalender. Vergleiche je Raum anwesend gegen abwesend
-  ("vergleich_anwesend_abwesend"). Wird bei Abwesenheit gleich viel oder mehr geheizt, ist das ein Befund.
-  "waerme_ohne_heizen_c" (Anstieg 17–24 Uhr ohne Heizen) zeigt Nutzung: im Wohnzimmer den Kamin, sonst Menschen,
-  Türen, Nachbarräume. Erkennst du, dass Räume (z. B. Zimmer Luis/Luca) an vielen Tagen unbenutzt sind, sag es.
-- Wetter verändert alles: vergleiche über "kwh_je_hgt" (kWh je Heizgradtag = Heizung / (18 − Außentemperatur)) und
-  nur ähnliche Tage. Rechne Ersparnis vorsichtig. Faustwert: 1 °C weniger in einem Raum ≈ 6 % weniger Heizstrom dort.
-- Prüfe auch: Planer gegen Regeln ("gegenrechnung"), Vorhersage-Güte des Raummodells, ob frühere Vorschläge wirkten.
-- Wiederhole nichts aus "fruehere_haiku_befunde" (neueste zuerst) oder "regeln_heute", außer mit neuen Zahlen.
-- Nur Muster, die an mindestens 3 Tagen auftreten. Keine Einzel-Ausreißer.
-- Ein Vorschlag nur für Werte aus "erlaubte_werte", innerhalb der Grenzen. Lieber kein Vorschlag als ein schwacher.
-  Ein Raum, der morgens unter Min liegt, braucht kein höheres Min (Ursache woanders).
-- Was laut "wirkung_frueherer_vorschlaege" nicht geholfen hat, nicht erneut vorschlagen.
-- "massnahme" ist konkret: Raum, Einstellung, alter → neuer Wert – oder genau eine Sache, die Uli vor Ort prüfen soll.
-  Nicht „prüfen, ob die Regel …“, wenn die Daten (min, normal, pv_max je Raum) die Antwort schon zeigen.
-- "einsparung_kwh_woche" ist eine Zahl, außer der Befund betrifft nur Komfort oder Sicherheit. Rechne sie im "beleg"
-  vor (Faustwert 6 % je °C, Tage pro Woche mit dem Muster, z. B. Abwesenheitstage).
-- Steckt hinter dem stärksten Befund ein erlaubter Wert, mach dazu den Vorschlag (mit derselben Ersparnis).
+- Wo geht der Heizstrom aus Netz und Batterie hin (kWh je Raum und Tag)? Welcher erlaubte Wert ändert das?
+- Steckt hinter einer Beobachtung ein Wert aus "erlaubte_werte", ist das ein VORSCHLAG, kein Hinweis. Hinweise nur
+  für Dinge, die kein Wert lösen kann (z. B. Fühler prüfen) – und nur, wenn das Thema nicht in "bekannte_themen" steht.
+- Reicht kein Wert, weil die Logik selbst falsch ist, schreib eine Regel-Idee ("regel_vorschlag"): welche Regel, wie
+  geändert, mit Zahlen. Nicht, wenn dieselbe Idee in "regel_ideen" offen, genehmigt oder kürzlich abgelehnt ist.
+- Wetter verändert alles: vergleiche über kWh je Heizgradtag (Heizung / (18 − Außentemperatur)) und ähnliche Tage.
+  Faustwert: 1 °C weniger in einem Raum ≈ 6 % weniger Heizstrom dort. Rechne die Ersparnis vorsichtig.
+- "wochenvergleich" zeigt je Woche, ob Netz+Batterie je Heizgradtag gesunken ist, und je genehmigter Änderung das
+  Urteil nach 7 Tagen. Was "schlechter" war, nicht wiederholen; was "besser" war, kann in anderen Räumen helfen.
+- "wirkung_frueherer_vorschlaege": abgelehnte oder wirkungslose Vorschläge nicht erneut machen.
+- Nur Muster, die an mindestens 3 Tagen auftreten. Kleine Schritte (Temperaturen höchstens 1 °C, PV-Max 2 °C).
+- Ein Raum, der morgens unter Min liegt, braucht kein höheres Min (Ursache woanders).
+- Prüfe auch die Hauswerte: Wird PV eingespeist, während Räume unter PV-Max liegen (PV-Schwellen, Puffer)? Heizt die
+  Steuerung nachts über Min hinaus (Nachts höchstens Ziel +, Abschalten bei Ziel +)? Rechnet der Planer sparsamer als
+  die Regeln ("gegenrechnung")?
 - Schreibe Deutsch, einfache Worte, konkrete Zahlen und Daten (TT.MM.). Keine Fachbegriffe ohne Erklärung.
-- Gibt es nichts Neues: befunde leer, vorschlag null.`;
+- Gibt es nichts Neues: alle Listen leer, regel_vorschlag null.`;
 
 const r1 = (v: unknown) => (v == null || !Number.isFinite(Number(v)) ? null : Math.round(Number(v) * 10) / 10);
 const r2 = (v: unknown) => (v == null || !Number.isFinite(Number(v)) ? null : Math.round(Number(v) * 100) / 100);
@@ -138,7 +181,7 @@ const zahl = (v: number, stellen = 1) => v.toFixed(stellen).replace('.', ',');
 async function ladeDaten(sb: any, gestern: string) {
   const von = addDays(gestern, -(TAGE - 1));
   const vonTs = `${von}T00:00:00+01:00`;
-  const [re, et, tb, pp, hv, mg, hs] = await Promise.all([
+  const [re, et, tb, pp, hv, mg, hs, wv] = await Promise.all([
     sb.rpc('ki_raum_energie', { p_von: von, p_bis: gestern }),
     sb.from('energie_tag').select('tag, pv_kwh, verbrauch_kwh, heizung_kwh, netz_kwh, einspeisung_kwh, batt_laden_kwh, batt_entladen_kwh, soc_min, soc_max, stunden')
       .gte('tag', von).lte('tag', gestern).order('tag'),
@@ -146,9 +189,12 @@ async function ladeDaten(sb: any, gestern: string) {
     sb.from('presence_periods').select('start_at, end_at, note, source').gte('end_at', vonTs).order('start_at'),
     sb.from('heizplan_vergleich').select('tag, netz_gemessen_kwh, steuerung, planer').gte('tag', addDays(gestern, -13)).lte('tag', gestern).order('tag'),
     sb.from('heizmodell_guete').select('raum, fehler_12h, gleich_12h').gte('tag', addDays(gestern, -6)),
-    sb.from('heating_settings').select('heating_min_battery_soc, max_grid_heating_power_w, planer_modus, night_start_time, night_end_time, min_deckel_w').limit(1).maybeSingle(),
+    sb.from('heating_settings').select(`heating_min_battery_soc, planer_modus, night_start_time, night_end_time, min_deckel_w, nacht_frueh_aus, ${
+      Object.keys(WERTE).filter((k) => !RAUM_SPALTE[k]).join(', ')}`).limit(1).maybeSingle(),
+    // Wochenvergleich (SQL 64) – fehlt die Tabelle noch, läuft alles andere weiter
+    sb.from('ki_wochen_vergleich').select('woche_von, woche_bis, urteil, text, daten').order('woche_bis', { ascending: false }).limit(4),
   ]);
-  for (const [n, r] of Object.entries({ ki_raum_energie: re, energie_tag: et, tages_bewertung: tb, presence_periods: pp, heizplan_vergleich: hv, heizmodell_guete: mg, heating_settings: hs })) {
+  for (const [n, r] of Object.entries({ ki_raum_energie: re, energie_tag: et, tages_bewertung: tb, presence_periods: pp, heizplan_vergleich: hv, heizmodell_guete: mg, heating_settings: hs, ki_wochen_vergleich: wv })) {
     if ((r as any).error) console.log(`[ki-tagesanalyse] Haiku-Daten ${n} nicht lesbar: ${(r as any).error.message}`);
   }
   // Zweck und Priorität je Raum (rooms.zweck seit SQL 62 – fehlt die Spalte, ohne Zweck weiter)
@@ -160,6 +206,7 @@ async function ladeDaten(sb: any, gestern: string) {
     raumTage: ((re.data ?? []) as any[]), energie: ((et.data ?? []) as any[]), bewertung: ((tb.data ?? []) as any[]),
     abwesend: ((pp.data ?? []) as any[]), vergleich: ((hv.data ?? []) as any[]), guete: ((mg.data ?? []) as any[]),
     settings: hs.data ?? null,
+    wochen: ((wv.data ?? []) as any[]),
   };
 }
 
@@ -169,11 +216,18 @@ function datenpaket(k: HaikuKontext, d: Awaited<ReturnType<typeof ladeDaten>>) {
   const aussen = new Map<string, number>(d.bewertung.filter((b) => b.aussen_avg != null).map((b) => [String(b.tag), Number(b.aussen_avg)]));
   const hgt = (tag: string) => { const a = aussen.get(tag); return a == null ? null : Math.max(0, 18 - a); };
 
-  const erlaubt = [...k.whitelist.values()].map((w) => ({
-    parameter_key: w.parameter_key, scope: w.scope, min: Number(w.min_value), max: Number(w.max_value),
-    hinweis: w.parameter_key === 'wait_min_temp' ? 'Min je Raum, nur zwischen Normal − 2 und Normal, nicht wenn der Zweck es verbietet'
-      : w.parameter_key === 'max_grid_heating_power_w' ? `Heizleistung ohne Sonne, ganzes Haus, aktuell ${k.hs?.max_grid_heating_power_w ?? '?'} W`
-      : w.parameter_key === 'heating_power_w' ? 'gemessene Heizleistung je Raum (nur korrigieren, wenn Messung klar abweicht)' : '',
+  // Erlaubte Werte mit aktuellem Wert (Hauswerte) bzw. Hinweis (Raumwerte stehen in "raeume")
+  const erlaubt = [...k.whitelist.values()].filter((w) => WERTE[w.parameter_key]).map((w) => ({
+    parameter_key: w.parameter_key, name: WERTE[w.parameter_key].label, einheit: WERTE[w.parameter_key].einheit,
+    je_raum: w.scope === 'room', min: Number(w.min_value), max: Number(w.max_value),
+    aktuell: w.scope === 'room' ? 'siehe raeume' : (d.settings?.[w.parameter_key] ?? null),
+    regel: w.parameter_key === 'wait_min_temp' ? 'Normal − 2 … Normal, nie wenn der Zweck es verbietet'
+      : w.parameter_key === 'eco_temp' ? 'zwischen Min und PV-Max'
+      : w.parameter_key === 'comfort_temp' ? 'Normal … Normal + 4'
+      : w.parameter_key === 'priority' ? '1 = heizt zuerst; nur ein Platz je Vorschlag – der Nachbar-Raum bekommt die alte Priorität (Tausch)'
+      : w.parameter_key === 'heating_power_w' ? 'gemessene Leistung – nur korrigieren, wenn die Messung klar abweicht'
+      : w.parameter_key === 'pv_surplus_threshold_off' ? 'mindestens 100 W unter „Heizen ab“'
+      : w.parameter_key === 'pv_surplus_threshold_on' ? 'mindestens 100 W über „Stoppen unter“' : null,
   }));
   const raeume = k.rooms.filter((r) => r.automation_enabled !== false).map((r) => ({
     raum: r.name, prioritaet: d.raumExtra.get(r.id)?.priority ?? null, leistung_w: r1(r.heating_power_w), min: r1(r.wait_min_temp),
@@ -231,12 +285,23 @@ function datenpaket(k: HaikuKontext, d: Awaited<ReturnType<typeof ladeDaten>>) {
   const modell_guete = [...gueteRaum.entries()].map(([raum, e]) => ({ raum, modell_12h_c: r2(mittel(e.m)), bleibt_gleich_12h_c: r2(mittel(e.g)) }));
 
   const zeitSort = (a: any, b: any) => String(a.created_at ?? a.tag).localeCompare(String(b.created_at ?? b.tag));
-  const wirkung = [...k.vorhanden].filter((v) => v.art === 'vorschlag' && v.status !== 'offen').sort(zeitSort).slice(-20).map((v) => ({
-    quelle: v.quelle, tag: v.tag, titel: v.titel, status: v.status, urteil: v.wirkung?.urteil ?? null,
+  const wirkung = [...k.vorhanden].filter((v) => ['vorschlag', 'regel'].includes(v.art) && v.status !== 'offen').sort(zeitSort).slice(-20).map((v) => ({
+    quelle: v.quelle, tag: v.tag, titel: v.titel, status: v.status, urteil_3_tage: v.wirkung?.urteil ?? null,
     kwh_je_hgt: v.wirkung ? [v.wirkung.kwh_je_hgt_vorher, v.wirkung.kwh_je_hgt_nachher] : null,
+    urteil_7_tage: v.wirkung_woche?.urteil ?? null, aenderung_pct_7_tage: v.wirkung_woche?.aenderung_pct ?? null,
   }));
-  const frueher = [...k.vorhanden].filter((v) => v.quelle === 'haiku').sort(zeitSort).slice(-12).reverse()
-    .map((v) => ({ tag: v.tag, art: v.art, titel: v.titel }));
+  const frueher = [...k.vorhanden].filter((v) => v.quelle === 'haiku' && v.art !== 'regel').sort(zeitSort).slice(-12).reverse()
+    .map((v) => ({ tag: v.tag, art: v.art, thema: v.belege?.thema ?? null, titel: v.titel, status: v.status }));
+  const bekannteThemen = themenSeit(k.vorhanden, k.gestern, THEMA_SPERRE_TAGE);
+  const regelIdeen = [...k.vorhanden].filter((v) => v.art === 'regel').sort(zeitSort).reverse()
+    .map((v) => ({ tag: v.tag, thema: v.belege?.thema ?? null, titel: v.titel, status: v.status, eingebaut: v.umgesetzt_at ?? null }));
+  const wochenvergleich = d.wochen.map((w) => ({
+    woche: `${w.woche_von} – ${w.woche_bis}`, urteil: w.urteil, text: w.text,
+    netz_batt_je_hgt: w.daten?.woche?.netz_batt_je_hgt ?? null, h_unter_min: w.daten?.woche?.h_unter_min ?? null,
+    pv_kwh: w.daten?.woche?.pv_kwh ?? null, einspeisung_kwh: w.daten?.woche?.einspeisung_kwh ?? null,
+    aenderungen_bewertet: ((w.daten?.bewertet ?? []) as any[]).map((b) => ({ titel: b.titel, quelle: b.quelle, urteil: b.urteil,
+      aenderung_pct: b.aenderung_pct, ueberlagert: b.ueberlagert })),
+  }));
 
   return {
     gestern: k.gestern,
@@ -256,53 +321,104 @@ function datenpaket(k: HaikuKontext, d: Awaited<ReturnType<typeof ladeDaten>>) {
     erlaubte_werte: erlaubt,
     regeln_heute: [...k.regelVorschlaege.map((v) => `Vorschlag: ${v.titel}`), ...k.regelInfos.map((v) => `Hinweis: ${v.titel}`)],
     wirkung_frueherer_vorschlaege: wirkung,
-    fruehere_haiku_befunde: frueher,
+    fruehere_haiku_meldungen: frueher,
+    bekannte_themen: bekannteThemen,
+    regel_ideen: regelIdeen,
+    wochenvergleich,
   };
 }
 
-/** Haiku-Vorschlag prüfen und begrenzen – dieselben Grenzen wie bei den Regeln. null = verworfen (mit Grund im Log). */
-function pruefeVorschlag(v: any, k: HaikuKontext, log: string[], raumExtra: Map<string, any> = new Map()) {
+/** Themen, die Haiku seit `tage` Tagen schon gemeldet hat (Hinweise und Vorschläge) – die kommen nicht wieder. */
+function themenSeit(vorhanden: any[], gestern: string, tage: number): Array<{ thema: string; tag: string; art: string }> {
+  const ab = addDays(gestern, -tage);
+  const m = new Map<string, { thema: string; tag: string; art: string }>();
+  for (const v of vorhanden) {
+    const t = v.belege?.thema;
+    if (v.quelle !== 'haiku' || !t || String(v.tag) <= ab) continue;
+    const alt = m.get(t);
+    if (!alt || String(v.tag) > alt.tag) m.set(t, { thema: t, tag: String(v.tag), art: v.art });
+  }
+  return [...m.values()].sort((a, b) => b.tag.localeCompare(a.tag));
+}
+const themaNorm = (t: unknown) => String(t ?? '').toLowerCase().trim().replace(/[^a-z0-9äöüß]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
+
+/** Haiku-Vorschlag prüfen und begrenzen – Whitelist, Abhängigkeiten zwischen den Werten, Raster, größter Schritt.
+ *  null = verworfen (mit Grund im Log). */
+function pruefeVorschlag(v: any, k: HaikuKontext, log: string[], raumExtra: Map<string, any>, settings: any) {
   if (!v) return null;
-  const wl = k.whitelist.get(v.parameter_key);
-  if (!wl) { log.push(`Vorschlag verworfen: ${v.parameter_key} nicht freigegeben`); return null; }
-  if (!(Number(v.tage_basis) >= 3)) { log.push('Vorschlag verworfen: weniger als 3 Tage'); return null; }
+  const key = String(v.parameter_key ?? '');
+  const def = WERTE[key];
+  const wl = k.whitelist.get(key);
+  if (!def || !wl) { log.push(`Vorschlag verworfen: ${key} nicht freigegeben`); return null; }
+  if (!(Number(v.tage_basis) >= 3)) { log.push(`Vorschlag verworfen (${key}): weniger als 3 Tage`); return null; }
   let roomId: string | null = null, alt: number, lo = Number(wl.min_value), hi = Number(wl.max_value);
-  let einheit = 'W';
+  let ort = '';
   if (wl.scope === 'room') {
     const r = k.rooms.find((x) => x.name === v.raum);
     if (!r) { log.push(`Vorschlag verworfen: Raum „${v.raum}“ unbekannt`); return null; }
-    roomId = r.id;
-    if (v.parameter_key === 'wait_min_temp') {
-      if (r.wait_min_temp == null || r.eco_temp == null) return null;
-      alt = Number(r.wait_min_temp); einheit = '°C';
-      lo = Math.max(lo, Number(r.eco_temp) - 2); hi = Math.min(hi, Number(r.eco_temp));
-      // Zweck verbietet Senken (z. B. Wirtschaftsraum: Pflanzen, Feuchtigkeit)
-      if (Number(v.neu_wert) < alt && /min nicht senken/i.test(String(raumExtra.get(r.id)?.zweck ?? ''))) {
+    roomId = r.id; ort = `${r.name}: `;
+    const ex = raumExtra.get(r.id) ?? {};
+    const min = Number(r.wait_min_temp), normal = Number(r.eco_temp), pvmax = Number(r.comfort_temp);
+    alt = Number(key === 'priority' ? ex.priority : r[RAUM_SPALTE[key]]);
+    if (!Number.isFinite(alt)) { log.push(`Vorschlag verworfen: ${r.name} ohne Wert für ${def.label}`); return null; }
+    if (key === 'wait_min_temp') {
+      lo = Math.max(lo, normal - 2); hi = Math.min(hi, normal);
+      if (Number(v.neu_wert) < alt && /min nicht senken/i.test(String(ex.zweck ?? ''))) {
         log.push(`Vorschlag verworfen: ${r.name} – Zweck verbietet Min senken`); return null;
       }
-    } else if (v.parameter_key === 'heating_power_w') {
-      if (r.heating_power_w == null) { log.push('Vorschlag verworfen: Raum ohne Heizleistung'); return null; }
-      alt = Number(r.heating_power_w);
-    } else { log.push(`Vorschlag verworfen: ${v.parameter_key} wird hier nicht unterstützt`); return null; }
-  } else if (v.parameter_key === 'max_grid_heating_power_w') {
-    if (k.hs?.max_grid_heating_power_w == null) return null;
-    alt = Number(k.hs.max_grid_heating_power_w);
-  } else { log.push(`Vorschlag verworfen: ${v.parameter_key} wird hier nicht unterstützt`); return null; }
+    } else if (key === 'eco_temp') {
+      lo = Math.max(lo, min); hi = Math.min(hi, pvmax);
+    } else if (key === 'comfort_temp') {
+      lo = Math.max(lo, normal); hi = Math.min(hi, normal + 4);
+    }
+  } else {
+    alt = Number(settings?.[key]);
+    if (!Number.isFinite(alt)) { log.push(`Vorschlag verworfen: ${def.label} ohne aktuellen Wert`); return null; }
+    if (key === 'pv_surplus_threshold_off') hi = Math.min(hi, Number(settings?.pv_surplus_threshold_on ?? 500) - 100);
+    if (key === 'pv_surplus_threshold_on') lo = Math.max(lo, Number(settings?.pv_surplus_threshold_off ?? 200) + 100);
+  }
+  if (def.maxSchritt) { lo = Math.max(lo, alt - def.maxSchritt); hi = Math.min(hi, alt + def.maxSchritt); }
+  if (!(lo <= hi)) { log.push(`Vorschlag verworfen (${ort}${def.label}): kein Spielraum`); return null; }
 
-  let neu = Math.min(hi, Math.max(lo, Number(v.neu_wert)));
-  neu = einheit === '°C' ? Math.round(neu * 2) / 2 : Math.round(neu / 100) * 100;
-  if (!Number.isFinite(neu) || neu === alt) { log.push('Vorschlag verworfen: kein neuer Wert'); return null; }
-  if (k.sperre(v.parameter_key, roomId)) { log.push('Vorschlag verworfen: offen oder kürzlich abgelehnt'); return null; }
-  if (k.regelVorschlaege.some((x) => x.parameter_key === v.parameter_key && (x.room_id ?? null) === roomId)) {
-    log.push('Vorschlag verworfen: die Regeln schlagen denselben Wert schon vor'); return null;
+  const rund = (x: number) => Math.round(Math.round(x / def.raster) * def.raster * 100) / 100;
+  let neu = rund(Math.min(hi, Math.max(lo, Number(v.neu_wert))));
+  if (neu < lo) neu = rund(lo + def.raster / 2);   // Rundung darf die Grenze nicht unterschreiten
+  if (neu > hi) neu = rund(hi - def.raster / 2);
+  if (!Number.isFinite(neu) || neu === alt) { log.push(`Vorschlag verworfen (${ort}${def.label}): kein neuer Wert`); return null; }
+  if (k.sperre(key, roomId)) { log.push(`Vorschlag verworfen (${ort}${def.label}): offen oder kürzlich abgelehnt`); return null; }
+  if (k.regelVorschlaege.some((x) => x.parameter_key === key && (x.room_id ?? null) === roomId)) {
+    log.push(`Vorschlag verworfen (${ort}${def.label}): die Regeln schlagen denselben Wert schon vor`); return null;
   }
   const ersparnis = Number(v.einsparung_kwh_woche);
   return {
     quelle: 'haiku', art: 'vorschlag', titel: String(v.titel).slice(0, 200), was: String(v.was), warum: String(v.warum),
-    wirkung_text: `${String(v.wirkung_text)}${Number.isFinite(ersparnis) && ersparnis > 0 ? ` Geschätzt ca. ${zahl(ersparnis, 0)} kWh je Woche weniger.` : ''} Nach 3 Tagen prüft der Wirkungsbericht, ob es geholfen hat.`,
-    parameter_key: v.parameter_key, scope: wl.scope, room_id: roomId, alt_wert: alt, neu_wert: neu,
-    min_wert: lo, max_wert: hi, einheit, tage_basis: Number(v.tage_basis),
-    belege: { von: 'haiku', einsparung_kwh_woche: Number.isFinite(ersparnis) ? ersparnis : null },
+    wirkung_text: `${String(v.wirkung_text)}${Number.isFinite(ersparnis) && ersparnis > 0 ? ` Geschätzt ca. ${zahl(ersparnis, 0)} kWh je Woche weniger.` : ''} Nach 3 Tagen kommt ein erster Wirkungsbericht, nach 7 Tagen das Urteil im Wochenvergleich.`,
+    parameter_key: key, scope: wl.scope, room_id: roomId, alt_wert: alt, neu_wert: neu,
+    min_wert: lo, max_wert: hi, einheit: def.einheit, tage_basis: Number(v.tage_basis),
+    belege: { von: 'haiku', thema: themaNorm(v.thema) || key, einsparung_kwh_woche: Number.isFinite(ersparnis) ? ersparnis : null },
+  };
+}
+
+/** Regel-Idee prüfen: Thema nicht offen, nicht genehmigt-aber-nicht-eingebaut, nicht kürzlich abgelehnt. */
+function pruefeRegel(v: any, k: HaikuKontext, log: string[]) {
+  if (!v || !v.titel || !v.was) return null;
+  if (!(Number(v.tage_basis) >= 3)) { log.push('Regel-Idee verworfen: weniger als 3 Tage'); return null; }
+  const thema = themaNorm(v.thema) || themaNorm(v.titel);
+  const gleich = k.vorhanden.filter((x) => x.art === 'regel' && x.belege?.thema === thema);
+  if (gleich.some((x) => x.status === 'offen' || (x.status === 'genehmigt' && !x.umgesetzt_at))) {
+    log.push(`Regel-Idee „${thema}“ verworfen: liegt schon vor`); return null;
+  }
+  if (gleich.some((x) => x.status === 'abgelehnt' && x.entschieden_at
+      && Date.now() - new Date(x.entschieden_at).getTime() < REGEL_SPERRE_TAGE * 86400000)) {
+    log.push(`Regel-Idee „${thema}“ verworfen: kürzlich abgelehnt`); return null;
+  }
+  const ersparnis = Number(v.einsparung_kwh_woche);
+  return {
+    quelle: 'haiku', art: 'regel', titel: String(v.titel).slice(0, 200), was: String(v.was).slice(0, 1500),
+    warum: String(v.warum).slice(0, 1000),
+    wirkung_text: `${String(v.wirkung_text)}${Number.isFinite(ersparnis) && ersparnis > 0 ? ` Geschätzt ca. ${zahl(ersparnis, 0)} kWh je Woche weniger.` : ''} Sagst du Ja, baut Claude die Regel ein; ab dann misst der Wochenvergleich die Wirkung.`,
+    tage_basis: Number(v.tage_basis), einheit: '',
+    belege: { von: 'haiku', thema, einsparung_kwh_woche: Number.isFinite(ersparnis) ? ersparnis : null },
   };
 }
 
@@ -326,7 +442,7 @@ export async function haikuPruefung(sb: any, k: HaikuKontext): Promise<string | 
       method: 'POST', signal: ctrl.signal,
       headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
       body: JSON.stringify({
-        model: modell, max_tokens: 3000,
+        model: modell, max_tokens: 4000,
         system: [{ type: 'text', text: SYSTEM, cache_control: { type: 'ephemeral' } }],
         tools: [BERICHT_TOOL], tool_choice: { type: 'tool', name: 'bericht' },
         messages: [{ role: 'user', content: `Daten (JSON):\n${JSON.stringify(datenpaket(k, daten))}` }],
@@ -339,8 +455,28 @@ export async function haikuPruefung(sb: any, k: HaikuKontext): Promise<string | 
     const b = body.content?.find((c: any) => c.type === 'tool_use')?.input;
     if (!b) throw new Error('Haiku hat keinen Bericht geliefert');
 
+    // Wert-Vorschläge: geprüft, je Wert + Raum nur einer, höchstens 3
+    const vorschlaege: any[] = [];
+    for (const v of (Array.isArray(b.vorschlaege) ? b.vorschlaege : [])) {
+      const p = pruefeVorschlag(v, k, log, daten.raumExtra, daten.settings);
+      if (!p) continue;
+      if (vorschlaege.some((x) => x.parameter_key === p.parameter_key && x.room_id === p.room_id)) continue;
+      vorschlaege.push(p);
+      if (vorschlaege.length >= MAX_VORSCHLAEGE) break;
+    }
+    const regel = pruefeRegel(b.regel_vorschlag, k, log);
+
+    // Hinweise: nur neue Themen (nicht in den letzten 7 Tagen gemeldet, nicht Thema eines heutigen Vorschlags)
+    const gesperrt = new Set([...themenSeit(k.vorhanden, k.gestern, THEMA_SPERRE_TAGE).map((x) => x.thema),
+      ...vorschlaege.map((x) => x.belege.thema), ...(regel ? [regel.belege.thema] : [])]);
     const infos = (Array.isArray(b.befunde) ? b.befunde : [])
       .filter((x: any) => x?.titel && Number(x.tage) >= 3)
+      .filter((x: any) => {
+        const th = themaNorm(x.thema) || themaNorm(x.titel);
+        if (gesperrt.has(th)) { log.push(`Hinweis „${th}“ weggelassen: schon gemeldet`); return false; }
+        gesperrt.add(th);
+        return true;
+      })
       .sort((x: any, y: any) => (Number(y.einsparung_kwh_woche) || 0) - (Number(x.einsparung_kwh_woche) || 0))
       .slice(0, MAX_INFOS)
       .map((x: any) => {
@@ -351,24 +487,29 @@ export async function haikuPruefung(sb: any, k: HaikuKontext): Promise<string | 
           titel: `Haiku${spar}: ${String(x.titel).slice(0, 400)}`,
           was: x.massnahme ? `Maßnahme: ${String(x.massnahme).slice(0, 400)}` : null,
           warum: x.beleg ? String(x.beleg).slice(0, 400) : null,
-          belege: { von: 'haiku', einsparung_kwh_woche: Number.isFinite(e) ? e : null, massnahme: x.massnahme ?? null, beleg: x.beleg ?? null },
+          belege: { von: 'haiku', thema: themaNorm(x.thema) || themaNorm(x.titel), einsparung_kwh_woche: Number.isFinite(e) ? e : null,
+                    massnahme: x.massnahme ?? null, beleg: x.beleg ?? null },
         };
       });
-    const vorschlag = pruefeVorschlag(b.vorschlag, k, log, daten.raumExtra);
-    const zeilen = [...(vorschlag ? [{ ...vorschlag, tag: k.gestern }] : []), ...infos];
+
+    // Wiederholter Lauf am selben Tag: eigene offene Vorschläge/Regel-Ideen dieses Tages ersetzen (Infos löscht index.ts)
+    await sb.from('ki_vorschlaege').delete().eq('tag', k.gestern).eq('quelle', 'haiku').eq('status', 'offen').in('art', ['vorschlag', 'regel']);
+    const zeilen = [...vorschlaege, ...(regel ? [regel] : []), ...infos].map((z) => ({ ...z, tag: k.gestern }));
     if (zeilen.length) {
       const { error } = await sb.from('ki_vorschlaege').insert(zeilen);
       if (error) throw new Error(`ki_vorschlaege insert: ${error.message}`);
     }
-    Object.assign(lauf, { ok: true, befunde: infos.length, vorschlag: !!vorschlag, plateau: b.plateau === true,
-      antwort: b, hinweis: log.join(' · ') || null });
+    Object.assign(lauf, { ok: true, befunde: infos.length, vorschlag: vorschlaege.length > 0 || !!regel, plateau: b.plateau === true,
+      antwort: { ...b, angenommen: { vorschlaege: vorschlaege.length, regel: !!regel, hinweise: infos.length } },
+      hinweis: log.join(' · ') || null });
 
-    const summe = infos.reduce((s: number, x: any) => s + (Number(x.belege?.einsparung_kwh_woche) || 0), 0);
+    const summe = [...vorschlaege, ...(regel ? [regel] : [])].reduce((sum: number, x: any) => sum + (Number(x.belege?.einsparung_kwh_woche) || 0), 0);
     const teile: string[] = [];
-    if (vorschlag) teile.push('einen Vorschlag');
+    if (vorschlaege.length) teile.push(vorschlaege.length === 1 ? 'einen Vorschlag' : `${vorschlaege.length} Vorschläge`);
+    if (regel) teile.push('eine Regel-Idee');
     if (infos.length) teile.push(infos.length === 1 ? 'einen Hinweis' : `${infos.length} Hinweise`);
     return teile.length
-      ? `Haiku hat zusätzlich ${teile.join(' und ')}${summe > 0 ? ` (zusammen ca. ${zahl(summe, 0)} kWh je Woche)` : ''}.`
+      ? `Haiku hat zusätzlich ${teile.join(', ').replace(/, ([^,]*)$/, ' und $1')}${summe > 0 ? ` (zusammen ca. ${zahl(summe, 0)} kWh je Woche)` : ''}.`
       : 'Haiku hat nichts Neues gefunden.';
   } catch (e) {
     lauf.fehler = String(e);

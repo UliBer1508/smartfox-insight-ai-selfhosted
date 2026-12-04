@@ -1,6 +1,7 @@
 # Konzept: Haiku prüft mit (26.11.2026)
 
 **Status:** von Uli freigegeben (26.11.2026) · umgesetzt in diesem PR, Start mit Schalter **AUS**
+**Abgelöst in §2 (erlaubte Werte) und §4 (Bilanz) durch `KONZEPT-KI-HAIKU-V3-2026-12-04.md`** – v3 darf alle einstellbaren Werte vorschlagen, Regel-Ideen einreichen, und ein Wochenvergleich prüft die Wirkung.
 **Baut auf:** `KONZEPT-KI-VORSCHLAEGE-2026-11-02.md` (Prüfmodell, Whitelist, KI › Zu entscheiden),
 `OPTIMIERUNG-UEBERSICHT-2026-11-15.md` (kWh je Heizgradtag, Wirkungsbericht)
 
