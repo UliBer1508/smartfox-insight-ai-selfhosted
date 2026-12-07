@@ -21,7 +21,7 @@
 //   highs_eingabe tag=…            – Planungsproblem des Tages als LP für HiGHS (Österreich-PC) (22.11.2026)
 //   highs_bewerten tag=… werte=…   – HiGHS-Lösung bewerten → heizplan_vergleich.planer_highs
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
-import { PLAN_AUFBEWAHREN_TAGE, kurzErgebnis, lerneAus, planAus, pvLernenAus, r1, vergleichAus, vergleichBasis, type Abwesenheit } from './rechnen.ts';
+import { PLAN_AUFBEWAHREN_TAGE, kurzErgebnis, lerneAus, lerneLastProfil, planAus, pvLernenAus, r1, vergleichAus, vergleichBasis, type Abwesenheit } from './rechnen.ts';
 import type { PruefStand, RaumPruefung } from './pruefung.ts';
 import { emhassBewerten, emhassEingabe } from './emhass.ts';
 import { baueLp, heizenAusLoesung } from './highs.ts';
@@ -164,9 +164,12 @@ async function pvLernen(sb: any, tage: number) {
   const { data: d, error } = await sb.rpc('heizplaner_daten', { p_tage: tage });
   if (error) throw new Error(`heizplaner_daten: ${error.message}`);
   const coef = pvLernenAus(d);
-  await sb.from('system_settings').upsert({ key: 'planer_pv_modell', value: { coef, tage, gelernt_at: new Date().toISOString() },
+  // 07.12.2026: übliche übrige Last je Stunde (ohne Auto) – der Plan rechnet damit statt fester Grundlast
+  // (doc/FIX-UEBRIGE-LAST-GEMESSEN-2026-12-07.md). Liegt im selben Eintrag, damit heizplaner_daten es ohne Änderung mitliefert.
+  const last = lerneLastProfil(d);
+  await sb.from('system_settings').upsert({ key: 'planer_pv_modell', value: { coef, last, tage, gelernt_at: new Date().toISOString() },
     updated_at: new Date().toISOString() }, { onConflict: 'key' });
-  return { ok: true, stunden: Object.keys(coef).length };
+  return { ok: true, stunden: Object.keys(coef).length, last };
 }
 
 async function vergleich(sb: any, tag: string) {
