@@ -27,8 +27,9 @@ export function mitternacht(tag: string): number {
 export interface Daten {
   jetzt: number; settings: any; grundlast: number | null; raeume: any[];
   modell: Record<string, { param: RaumParam; heiz_std: number; prior: boolean }> | null;
-  pv_modell: { coef: PvModell } | null;
-  energie15: [number, number, number, number, number][];
+  // 07.12.2026: last = übliche übrige Last je Stunde (Median, W), gelernt nachts mit pv_lernen (doc/FIX-UEBRIGE-LAST-GEMESSEN-2026-12-07.md)
+  pv_modell: { coef: PvModell; last?: LastProfil | null } | null;
+  energie15: [number, number, number, number, number, (number | null)?][];   // [b, Verbrauch, PV, SOC, Netz, Auto] – Auto seit SQL 65
   samples15: Record<string, [number, number, number][]> | null;
   wetter: [string, number, number, number][];
   pv_h: [string, number][];
@@ -45,6 +46,74 @@ export function aufbereiten(d: Daten) {
   return { wet, e15, pvIst, smp };
 }
 export type Aufb = ReturnType<typeof aufbereiten>;
+
+// ---------------------------------------------------------------- Übrige Last (07.12.2026)
+// Uli 07.12.2026: Warmwasser und Auto laden mit PV-Überschuss (Smartfox); reicht er nicht, schaltet er von Hand auf Netz.
+// Wir haben keinen Zugriff auf den Smartfox – also wissen wir nur aus der Messung, was außer der Heizung verbraucht wird.
+// Bisher rechnete der Planer mit fester Grundlast (~350 W) und hielt PV, die Warmwasser/Auto/Sauna bekamen, für frei:
+// In der Gegenrechnung „speiste die echte Steuerung 4–7 kWh am Tag ein“ (gemessen 0,3–0,7) und die KI „sparte“ genau das.
+// Jetzt: übrige Last = gemessener Verbrauch − Heizung (Heizanteil × Raumleistung), nie unter der Grundlast.
+/** Grundlast in W (gemessen, raum_leistung_messung „Grundlast“). */
+export const grundlastVon = (d: Daten) => Number(d.grundlast) || 240;
+export type LastProfil = Record<string, number>;     // Stunde Wiener Zeit „0“…„23“ → W
+/** Übrige Last je Viertelstunde (W), nur wo Energie- und Raumdaten vorliegen. */
+export function uebrigeLast(d: Daten, a: Aufb): Map<number, number> {
+  const p = new Map<string, number>((d.raeume ?? []).map((r: any) => [r.id, Number(r.p) || 800]));
+  const gl = grundlastVon(d);
+  const out = new Map<number, number>();
+  for (const [ep, e] of a.e15) {
+    let heiz = 0, n = 0;
+    for (const [rid, m] of a.smp) { const x = m.get(ep); if (x && p.has(rid)) { heiz += x.h * p.get(rid)!; n++; } }
+    if (n === 0 || !Number.isFinite(e[1])) continue;       // ohne Raumdaten keine Aussage über den Heizanteil
+    out.set(ep, Math.max(gl, e[1] - heiz));
+  }
+  return out;
+}
+/** Ladeleistung der Wallboxen (W) je Viertelstunde – energy_readings.auto_w aus dem Wallbox-Backend (SQL 43/65). */
+const autoW = (a: Aufb, ep: number) => { const v = a.e15.get(ep)?.[5]; return v != null && Number.isFinite(v) ? Math.max(0, v) : 0; };
+/**
+ * Übliche übrige Last OHNE Auto je Stunde (Warmwasser, Sauna, Haus): Median aller gemessenen Viertelstunden der Stunde.
+ * Das Auto ist herausgerechnet – es lädt unregelmäßig (Smartfox mit Überschuss oder von Hand) und wird im Plan mit der
+ * gerade gemessenen Ladeleistung gerechnet (doc/SCHNITTSTELLEN-HAUS-VENEDIGER.md §4/§5).
+ */
+export function lerneLastProfil(d: Daten): LastProfil {
+  const a = aufbereiten(d);
+  const gl = grundlastVon(d);
+  const je = new Map<number, number[]>();
+  for (const [ep, w] of uebrigeLast(d, a)) {
+    const h = Number(wall(ep).slice(11, 13));
+    if (!je.has(h)) je.set(h, []);
+    je.get(h)!.push(Math.max(gl, w - autoW(a, ep)));
+  }
+  const out: LastProfil = {};
+  for (const [h, xs] of je) {
+    if (xs.length < 8) continue;
+    const s = [...xs].sort((x, y) => x - y);
+    out[String(h)] = Math.round(s[Math.floor((s.length - 1) / 2)]);   // unterer Median: keine versteckte Reserve
+  }
+  return out;
+}
+export const AUTO_HALTEN_SLOTS = 4;   // lädt das Auto gerade, rechnet der Plan die nächste Stunde mit dieser Leistung
+/**
+ * Übrige Last für den Plan: Profil (ohne Auto) je Stunde, am Anfang übergehend von der gerade gemessenen Last ohne Auto,
+ * plus das Auto mit der gerade gemessenen Ladeleistung für die nächste Stunde. Keine zusätzliche Warmwasser-Reserve
+ * (doc/memory/hotwater-smartfox-autonomous.md): gerechnet wird nur mit Gemessenem bzw. dem gemessenen Üblichen.
+ */
+export function lastVorhersage(d: Daten, a: Aufb, start: number): (ep: number, i: number) => number {
+  const gl = grundlastVon(d);
+  const prof = d.pv_modell?.last ?? null;
+  const ausProfil = (ep: number) => Math.max(gl, Number(prof?.[String(Number(wall(ep).slice(11, 13)))] ?? gl));
+  const last = uebrigeLast(d, a);
+  const vorher = [start - 900, start - 1800].filter(ep => last.has(ep));
+  const mittel = (xs: number[]) => xs.reduce((s, v) => s + v, 0) / xs.length;
+  const restJetzt = vorher.length ? mittel(vorher.map(ep => Math.max(gl, last.get(ep)! - autoW(a, ep)))) : null;
+  const autoJetzt = vorher.length ? mittel(vorher.map(ep => autoW(a, ep))) : 0;
+  return (ep: number, i: number) => {
+    const pr = ausProfil(ep);
+    const rest = restJetzt == null || i >= 4 ? pr : Math.max(gl, restJetzt + (pr - restJetzt) * (i / 4));
+    return rest + (i < AUTO_HALTEN_SLOTS ? autoJetzt : 0);
+  };
+}
 
 export function fensterFuer(a: Aufb, rid: string, alleH: number, laengeH: number): Fenster[] {
   const m = a.smp.get(rid);
@@ -85,7 +154,7 @@ export function gewichte(s: any): Gewichte {
 /** Räume und Slots für einen Plan ab `start` aufbauen. pvVon(ep) liefert die PV je Slot (W). */
 export function baue(d: Daten, a: Aufb, start: number, pvVon: (ep: number, i: number) => number,
               T0: (r: any) => number | null, festVon?: (r: any, ep: number, i: number) => 0 | 1 | null,
-              abwesend?: (ep: number) => boolean, socStart?: number) {
+              abwesend?: (ep: number) => boolean, socStart?: number, lastVon?: (ep: number, i: number) => number) {
   const s = d.settings ?? {};
   const ns = minuten(s.night_start_time, '22:00'), ne = minuten(s.night_end_time, '08:00');
   const base = Number(d.grundlast) || 240;
@@ -98,7 +167,9 @@ export function baue(d: Daten, a: Aufb, start: number, pvVon: (ep: number, i: nu
   const nacht = eps.map(ep => { const w = wall(ep); const m = Number(w.slice(11, 13)) * 60 + Number(w.slice(14, 16)); return ns > ne ? (m >= ns || m < ne) : (m >= ns && m < ne); });
   const slots: PlanSlot[] = eps.map((ep, i) => {
     const pv = pvVon(ep, i);
-    return { pv, base, tout: a.wet.get(wkey(ep))?.t ?? 3, pvkw: pv / 1000, capW: cap + Math.max(0, pv - base) };
+    // 07.12.2026: übrige Last je Slot (gemessen bzw. vorhergesagt) statt fester Grundlast
+    const bs = lastVon ? Math.max(base, lastVon(ep, i)) : base;
+    return { pv, base: bs, tout: a.wet.get(wkey(ep))?.t ?? 3, pvkw: pv / 1000, capW: cap + Math.max(0, pv - bs) };
   });
   const raeume: PlanRaum[] = [];
   for (const r of d.raeume) {
@@ -148,7 +219,7 @@ export function baue(d: Daten, a: Aufb, start: number, pvVon: (ep: number, i: nu
   }, 0);
   const tagesarten: Record<string, ReturnType<typeof tagesart> & { pvRestWh: number; batterieBedarfWh: number; normalBedarfWh: number }> = {};
   for (const tag of [...new Set(eps.map(tagOf))]) {
-    const pvRestWh = eps.reduce((sum, ep, i) => sum + ((tagOf(ep) === tag && !nacht[i] && !abend[i]) ? Math.max(0, slots[i].pv - base) * DT_H : 0), 0);
+    const pvRestWh = eps.reduce((sum, ep, i) => sum + ((tagOf(ep) === tag && !nacht[i] && !abend[i]) ? Math.max(0, slots[i].pv - slots[i].base) * DT_H : 0), 0);
     const soc = tag === tag0 ? (socStart ?? 50) : 20;
     const batterieBedarfWh = cap0 * Math.max(0, 1 - soc / 100) * 1000;
     const ta = tagesart(pvRestWh, batterieBedarfWh, normalBedarfWh, false);
@@ -203,7 +274,8 @@ export function planAus(d: Daten, nichtSteuerbar: Set<string>, abw: Abwesenheit 
     return null;
   };
   const abwesend = (ep: number) => abw.some(([v, b]) => ep >= v && ep < b);
-  const { slots, raeume, eps, tagesart: ta } = baue(d, a, start, pvVon, r => (r.t == null ? null : Number(r.t)), fest, abwesend, letzterSoc(a, d.jetzt));
+  const { slots, raeume, eps, tagesart: ta } = baue(d, a, start, pvVon, r => (r.t == null ? null : Number(r.t)), fest, abwesend, letzterSoc(a, d.jetzt),
+    lastVorhersage(d, a, start));
   const bat = batterieVon(d, letzterSoc(a, d.jetzt));
   const g = { ...gewichte(d.settings), regeln: opt.regeln ?? true };
   const erg = plane(raeume, slots, bat, g);
@@ -299,7 +371,10 @@ export function vergleichBasis(d: Daten, tag: string, nichtSteuerbar: Set<string
   const T0 = (r: any) => a.smp.get(r.id)?.get(g0)?.t ?? null;
   // Räume, die keine Befehle annehmen: auch im Plan so, wie sie wirklich geheizt haben
   const fest = (r: any, ep: number) => (nichtSteuerbar.has(r.id) ? ((a.smp.get(r.id)?.get(ep)?.h ?? 0) >= 0.5 ? 1 : 0) : null);
-  const b = baue(d, a, g0, pvEcht, T0, fest, undefined, letzterSoc(a, g0));
+  // 07.12.2026: gemessene übrige Last (Warmwasser, Auto, Sauna …) – sonst hält das Modell deren PV für frei
+  const last = uebrigeLast(d, a);
+  const profil = lastVorhersage(d, a, Number.MAX_SAFE_INTEGER);   // nur Profil (kein „jetzt“), falls eine Viertelstunde fehlt
+  const b = baue(d, a, g0, pvEcht, T0, fest, undefined, letzterSoc(a, g0), (ep, i) => last.get(ep) ?? profil(ep, i));
   const bat = batterieVon(d, letzterSoc(a, g0));
   const g = { ...gewichte(d.settings), regeln: opt.regeln ?? true };
   const heizIst = b.raeume.map(r => b.eps.map(ep => a.smp.get(r.id)?.get(ep)?.h ?? 0));

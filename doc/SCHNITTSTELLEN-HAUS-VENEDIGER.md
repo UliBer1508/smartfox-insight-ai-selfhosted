@@ -75,6 +75,9 @@ oder prüfen, ob das Webportal einen Export/API hat.
 - Gemessen 29.10.–11.11.2026: rund 205 kWh Verbrauch neben Heizung und Grundlast, davon geschätzt ~60 kWh aus dem
   Netz und ~30 kWh aus der Batterie (`doc/BEREINIGUNG-DOPPELTE-TEILE-2026-11-12.md`).
 
+**Stand 07.12.2026:** Der Planer rechnet mit der gemessenen übrigen Last (Verbrauch − Heizung) und dem Auto aus
+`auto_w`; Warmwasser/Sauna als übliches Profil je Stunde – `doc/FIX-UEBRIGE-LAST-GEMESSEN-2026-12-07.md`.
+
 ## 5. Nächster Schritt (offen, Entscheidung Uli)
 
 Fronius-Collector liest jede Minute zusätzlich Wallbox-Backend `/api/state` (Auto, je Box) und – wenn der Test in §1a
