@@ -93,7 +93,7 @@ Auto schon enthalten sind.
 
 1. SQL 65 im SQL-Editor ausführen. Prüfen: `select jsonb_array_length((heizplaner_daten(1)->'energie15')->0);` → 6.
 2. PR mergen.
-3. Österreich-PC: `git pull`, `supabase functions deploy heizplaner`.
+3. Deploy läuft nach dem Mergen automatisch (`.github/workflows/deploy-functions.yml`).
 4. Lastprofil lernen und Gegenrechnung der letzten Tage neu: `heizplaner` mit `{"aktion":"pv_lernen"}`, danach
    `{"aktion":"vergleich","tag":"2026-12-0X"}` für 23.11.–06.12. (Claude kann das nach dem Deploy ausführen).
 5. Ergebnis mit der Tabelle oben vergleichen (Spalte „ohne den Fehler“).
