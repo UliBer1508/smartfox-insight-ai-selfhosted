@@ -75,6 +75,10 @@ oder prüfen, ob das Webportal einen Export/API hat.
 - Gemessen 29.10.–11.11.2026: rund 205 kWh Verbrauch neben Heizung und Grundlast, davon geschätzt ~60 kWh aus dem
   Netz und ~30 kWh aus der Batterie (`doc/BEREINIGUNG-DOPPELTE-TEILE-2026-11-12.md`).
 
+**Auto laden (Uli, 07.12.2026):** Es gibt keine geplanten Ladevorgänge. Entweder geht PV-Überschuss ins Auto (Smartfox),
+oder Uli stellt den Smartfox fürs Auto auf manuell – dann zieht es bis 11 kW. Das System fragt den Wallbox-Manager, ob
+das Auto lädt und mit wie viel kW (`auto_w`), und rechnet damit; eine Vorhersage gibt es dafür nicht.
+
 **Stand 07.12.2026:** Der Planer rechnet mit der gemessenen übrigen Last (Verbrauch − Heizung) und dem Auto aus
 `auto_w`; Warmwasser/Sauna als übliches Profil je Stunde – `doc/FIX-UEBRIGE-LAST-GEMESSEN-2026-12-07.md`.
 
