@@ -70,23 +70,27 @@ export function UeberblickView({ onNavigate }: { onNavigate: (tab: 'overview' | 
   const [vglTage, setVglTage] = useState<Tag[]>([]);
   const [raeume, setRaeume] = useState<RaumVerlauf | null>(null);
   const [aend, setAend] = useState<Aenderung[]>([]);
+  const [zurueck, setZurueck] = useState<Array<{ titel: string; notiz: string | null }>>([]);
   const [fehler, setFehler] = useState<string | null>(null);
   const ki = useKiVorschlaege();
 
   const laden = useCallback(async () => {
     const sel = 'tag, netz_kosten_eur, netz_kwh, verbrauch_kwh, heizung_kwh, rest_kwh, haus_kwh, pv_kwh, einspeisung_kwh, soc_max, stunden';
-    const [t, v, r, a] = await Promise.all([
+    const [t, v, r, a, zh] = await Promise.all([
       db.from('energie_tag').select(sel).gte('tag', b.von).lt('tag', bisEff).order('tag'),
       db.from('energie_tag').select(sel).gte('tag', vb.von).lt('tag', vb.bis).order('tag'),
       db.rpc('raum_verlauf', { p_von: b.von, p_bis: bisEff }),
       db.from('ki_vorschlaege').select('id, room_id, titel, alt_wert, entschieden_wert, neu_wert, einheit, entschieden_at, wirkung')
         .in('art', ['vorschlag', 'ruecknahme']).in('status', ['genehmigt', 'geaendert']).not('entschieden_at', 'is', null)
         .order('entschieden_at', { ascending: false }).limit(200),
+      // 10.12.2026: was Haiku von den Regel-Vorschlägen zurückgehalten hat (doc/FIX-KI-PRUEFT-REGELN-2026-12-10.md)
+      db.from('ki_vorschlaege').select('titel, notiz').eq('status', 'zurueckgehalten')
+        .gte('entschieden_at', new Date(Date.now() - 7 * 86400000).toISOString()).order('entschieden_at', { ascending: false }).limit(20),
     ]);
     if (t.error) { setFehler(t.error.message); return; }
     setFehler(null);
     setTage(t.data ?? []); setVglTage(v.data ?? []);
-    setRaeume(r.error ? null : (r.data ?? null)); setAend(a.data ?? []);
+    setRaeume(r.error ? null : (r.data ?? null)); setAend(a.data ?? []); setZurueck(zh.error ? [] : (zh.data ?? []));
   }, [b.von, bisEff, vb.von, vb.bis]);
   useEffect(() => {
     laden();
@@ -246,6 +250,10 @@ export function UeberblickView({ onNavigate }: { onNavigate: (tab: 'overview' | 
             Änderungen der letzten 30 Tage: {[['weniger', 'weniger Strom'], ['mehr', 'mehr Strom'], ['nicht messbar', 'nicht messbar'], ['nicht trennbar', 'nicht trennbar'], ['zu früh', 'zu früh']]
               .filter(([u]) => zaehl(u) > 0).map(([u, t]) => `${zaehl(u)} ${t}`).join(' · ')}
             {zaehl('nicht trennbar') > 0 ? ' – mehrere Änderungen gleichzeitig machen jede unmessbar, besser eine zur Zeit.' : ''}
+          </div>}
+          {zurueck.length > 0 && <div className="text-xs text-muted-foreground">
+            Von der KI zurückgehalten (7 Tage): {zurueck.length} Vorschl{zurueck.length === 1 ? 'ag' : 'äge'} der Regeln
+            {zurueck[0].notiz ? ` – ${String(zurueck[0].notiz).replace(/^Haiku:\s*/, '')}` : ''}
           </div>}
           <button type="button" onClick={() => onNavigate('ki')} className="text-sm underline underline-offset-2 text-muted-foreground hover:text-foreground">Alle Vorschläge und Hinweise</button>
         </Karte>
