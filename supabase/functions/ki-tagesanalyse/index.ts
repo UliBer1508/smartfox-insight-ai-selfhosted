@@ -457,7 +457,8 @@ Deno.serve(async (req) => {
       const u = p ? urteil(p.nr) : undefined;
       return u?.durchlassen === false
         ? { ...rest, tag: gestern, status: 'zurueckgehalten', entschieden_at: jetzt, notiz: `Haiku: ${u.grund}`.slice(0, 500) }
-        : { ...rest, tag: gestern };
+        // status ausdrücklich: bei gemischten Zeilen setzt PostgREST fehlende Spalten auf null statt auf den Default
+        : { ...rest, tag: gestern, status: 'offen', entschieden_at: null, notiz: null };
     });
     if (zeilen.length) {
       const { error } = await sb.from('ki_vorschlaege').insert(zeilen);

@@ -53,3 +53,12 @@ die KI korrigiert werden.“ – „Wieso überprüft die KI die Regeln nicht, d
 `analysis-scheduler?force=ki_tagesanalyse`, dann:
 `select tag, antwort->'angenommen', antwort->'regel_pruefung', antwort->'regel_vorschlag' from ki_haiku_lauf order by tag desc limit 1;`
 und `select titel, notiz from ki_vorschlaege where status = 'zurueckgehalten' order by entschieden_at desc;`
+
+## 5. Nachtrag 10.12.2026 16:15: Fehler beim ersten Lauf
+
+Erster Lauf von Hand: Haiku prüfte richtig (Zimmer Luca „Min senken“ zurückgehalten: 0,10 € im Monat, Komfort, Regel 5
+ohne messbare Ersparnis; dazu Regel-Idee „Regel 5 nur vorschlagen, wenn sich die Absenkung in Euro lohnt“). Danach brach
+das Schreiben ab: `null value in column "status"`. Ursache: Zeilen mit und ohne `status` in einem Insert – PostgREST setzt
+die fehlende Spalte dann auf null statt auf den Default `offen`. Fix: `status: 'offen'` ausdrücklich. Andere Pflichtspalten
+(`tag`, `quelle`, `art`, `titel`) stehen in jeder Zeile. Der abgebrochene Lauf hatte die Hinweise vom 09.12. schon gelöscht –
+der nächste Lauf schreibt sie neu.
