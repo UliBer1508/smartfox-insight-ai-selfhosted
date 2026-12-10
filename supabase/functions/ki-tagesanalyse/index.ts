@@ -108,6 +108,7 @@ interface Neu {
   parameter_key?: string; scope?: string; room_id?: string | null; alt_wert?: number; neu_wert?: number;
   min_wert?: number | null; max_wert?: number | null; einheit?: string; tage_basis?: number; belege?: unknown;
   bezug_id?: string; gewicht?: number;
+  regel?: string;   // welche Regel (nur für die Haiku-Prüfung, wird nicht gespeichert)
 }
 
 // Tagesart aus PV-Menge und Einspeisung (04.11.: Sonnentage mit 40+ kWh speisten kaum ein, weil das Haus alles nahm –
@@ -175,7 +176,8 @@ Deno.serve(async (req) => {
     const sperre = (key: string, roomId: string | null) => vorhanden.some((v) =>
       v.parameter_key === key && (v.room_id ?? null) === roomId && v.art !== 'info' && (
         v.status === 'offen' ||
-        (v.status === 'abgelehnt' && v.entschieden_at && Date.now() - new Date(v.entschieden_at).getTime() < SPERRE_ABGELEHNT_TAGE * 86400000)));
+        // 10.12.2026: von Haiku zurückgehalten zählt wie abgelehnt – nach 7 Tagen prüft Haiku mit neuen Daten wieder
+        (['abgelehnt', 'zurueckgehalten'].includes(v.status) && v.entschieden_at && Date.now() - new Date(v.entschieden_at).getTime() < SPERRE_ABGELEHNT_TAGE * 86400000)));
 
     // Nur Tage NACH der letzten genehmigten Änderung desselben Werts zählen – vorher galt ein anderer Wert
     const seit = (key: string, roomId: string | null): string => vorhanden
@@ -234,7 +236,7 @@ Deno.serve(async (req) => {
       if (treffer.length >= MIN_TAGE && neu > alt && !sperre('max_grid_heating_power_w', null)) {
         const letzte = treffer[treffer.length - 1];
         kandidaten.push({
-          quelle: 'tagesanalyse', art: 'vorschlag', gewicht: treffer.length,
+          quelle: 'tagesanalyse', regel: 'Regel 2', art: 'vorschlag', gewicht: treffer.length,
           titel: 'An Tagen ohne Sonne mehr gleichzeitig heizen?',
           was: `Ohne Sonnen-Überschuss dürfen ${neu} W gleichzeitig heizen statt bisher ${alt} W – also etwas mehr Räume zur selben Zeit.`,
           warum: `An ${treffer.length} trüben Tagen kamen jeweils ${Math.round(mittel(treffer.map(({ kalt }) => kalt.length)))} Räume nicht auf Eco – zuletzt am ${dm(letzte.t.tag)}: ${letzte.kalt.map((x) => x.raum).join(', ')}.`,
@@ -269,7 +271,7 @@ Deno.serve(async (req) => {
         const spitze = mittel(treffer.filter((x) => x.spitze_ueber_min != null).map((x) => Number(x.spitze_ueber_min)));
         const laenger = Number.isFinite(abk) ? (alt - neu) / abk : NaN;
         kandidaten.push({
-          quelle: 'tagesanalyse', art: 'vorschlag', gewicht: treffer.length + 1,
+          quelle: 'tagesanalyse', art: 'vorschlag', gewicht: treffer.length + 1, regel: 'Regel 5',
           titel: `${r.name}: Min auf ${zahl(neu)} °C senken – nachts weniger heizen?`,
           was: `${r.name} darf nachts bis ${zahl(neu)} °C abkühlen statt bis ${zahl(alt)} °C. Normal bleibt ${zahl(eco)} °C (Ziel ab Nachtende).`,
           warum: `${r.name} hat in ${treffer.length} der letzten ${letzte7.length} Nächte geheizt, um Min zu halten – im Schnitt ${zahl(kwh)} kWh je Nacht aus Batterie/Netz`
@@ -309,7 +311,7 @@ Deno.serve(async (req) => {
           .filter(({ x }) => x && x.t_morgen != null && Number(x.t_morgen) >= alt - 0.3 && x.min_unter_eco < 60);
         if (treffer.length < MIN_TAGE) continue;
         kandidaten.push({
-          quelle: 'tagesanalyse', art: 'vorschlag', gewicht: treffer.length,
+          quelle: 'tagesanalyse', art: 'vorschlag', gewicht: treffer.length, regel: 'Regel 4',
           titel: `${r.name}: Min auf ${zahl(neu)} °C senken, um Netzstrom zu sparen?`,
           was: `${r.name} darf nachts bis ${zahl(neu)} °C abkühlen statt bis ${zahl(alt)} °C. Normal bleibt ${zahl(eco)} °C.`,
           warum: `${r.name} hat an ${treffer.length} der letzten ${n} Tage Min gehalten und war tagsüber auf Normal. `
@@ -422,26 +424,61 @@ Deno.serve(async (req) => {
     const vorschlaege = [...ruecknahmen, ...kandidaten.sort((x, y) => rang(y) - rang(x))].slice(0, MAX_VORSCHLAEGE);
     const infoAuswahl = infos.sort((x, y) => (y.gewicht ?? 0) - (x.gewicht ?? 0)).slice(0, 3);
 
-    // Infos dieses Tages ersetzen (wiederholter Lauf), Vorschläge nur neu, wenn nicht schon offen
+    // ---- Haiku prüft die Regel-Vorschläge, bevor Uli sie sieht (10.12.2026) ----------------------------
+    // Uli: „Eine Aktion hat immer eine Folgeaktion, warum wird dies nicht berücksichtigt?“ – „Ein Fehler in der Regel
+    // sollte durch die KI korrigiert werden.“ Bisher lief Haiku NACH dem Schreiben und sah die Regel-Vorschläge nur, um
+    // nichts doppelt vorzuschlagen. Jetzt prüft Haiku jeden neuen Regel-Vorschlag und die noch offenen aus den Vortagen
+    // (Folgeaktion/Aufheizen, Ersparnis in €, Komfort, was dieselbe Regel früher brachte, Ulis Ablehnungen) und hält
+    // zurück, was sich nicht lohnt. Rücknahmen (gemessener Schaden) prüft Haiku nicht. Ist Haiku aus oder fällt aus,
+    // geht alles wie bisher durch. doc/FIX-KI-PRUEFT-REGELN-2026-12-10.md
+    const neueRegel = vorschlaege.filter((v) => v.art !== 'ruecknahme');
+    const offeneAlte = vorhanden.filter((v) => v.status === 'offen' && v.art === 'vorschlag' && v.quelle === 'tagesanalyse' && String(v.tag) < gestern);
+    const zuPruefen = [
+      ...neueRegel.map((v) => ({ ...v, tag: gestern, neu: true })),
+      ...offeneAlte.map((v) => ({ ...v, neu: false })),
+    ].map((v, nr) => ({ nr, ...v }));
+
+    const haiku = await haikuPruefung(sb, {
+      gestern, tage: tagInfos, naechte: naechte.filter((x) => String(x.tag) >= addDays(gestern, -6)),
+      rooms: (rooms ?? []) as any[], whitelist: wl, hs, regelVorschlaege: vorschlaege, regelInfos: infoAuswahl,
+      vorhanden, sperre, zuPruefen,
+    });
+    const urteil = (nr: number) => haiku.pruefung.get(nr);
+    const zurueck = zuPruefen.filter((v) => urteil(v.nr)?.durchlassen === false);
+    const jetzt = new Date().toISOString();
+
+    // Infos dieses Tages ersetzen (wiederholter Lauf), Vorschläge nur neu, wenn nicht schon offen.
+    // Zurückgehaltene werden mit Status „zurueckgehalten“ und Grund gespeichert: sperrt die Regel 7 Tage (wie abgelehnt),
+    // und Haiku sieht beim nächsten Mal, was es warum zurückgehalten hat.
     await sb.from('ki_vorschlaege').delete().eq('tag', gestern).eq('art', 'info');
-    const zeilen = [...vorschlaege, ...infoAuswahl].map(({ gewicht: _g, ...v }) => ({ ...v, tag: gestern }));
+    const zeilen = [...vorschlaege, ...infoAuswahl].map((v) => {
+      const { gewicht: _g, regel: _r, ...rest } = v;
+      const p = zuPruefen.find((z) => z.neu && z.titel === v.titel && (z.room_id ?? null) === (v.room_id ?? null));
+      const u = p ? urteil(p.nr) : undefined;
+      return u?.durchlassen === false
+        ? { ...rest, tag: gestern, status: 'zurueckgehalten', entschieden_at: jetzt, notiz: `Haiku: ${u.grund}`.slice(0, 500) }
+        : { ...rest, tag: gestern };
+    });
     if (zeilen.length) {
       const { error } = await sb.from('ki_vorschlaege').insert(zeilen);
       if (error) throw new Error(`ki_vorschlaege insert: ${error.message}`);
     }
-
-    // ---- Haiku-Prüfer (26.11.2026, doc/KONZEPT-KI-HAIKU-2026-11-26.md) ------------------------------
-    // Nach den Regeln, nur wenn system_settings.ki_haiku.aktiv = true. Fehler stoppen die Tagesanalyse nicht.
-    const haikuZeile = await haikuPruefung(sb, {
-      gestern, tage: tagInfos, naechte: naechte.filter((x) => String(x.tag) >= addDays(gestern, -6)),
-      rooms: (rooms ?? []) as any[], whitelist: wl, hs, regelVorschlaege: vorschlaege, regelInfos: infoAuswahl,
-      vorhanden, sperre,
-    });
+    for (const v of zurueck.filter((x) => !x.neu)) {
+      await sb.from('ki_vorschlaege').update({ status: 'zurueckgehalten', entschieden_at: jetzt, notiz: `Haiku: ${urteil(v.nr)!.grund}`.slice(0, 500) })
+        .eq('id', v.id).eq('status', 'offen');   // nur, wenn Uli inzwischen nicht entschieden hat
+    }
+    const durch = vorschlaege.length - zurueck.filter((x) => x.neu).length;
+    const haikuZeile = [
+      zurueck.length ? `Haiku hat ${zurueck.length === 1 ? 'einen Vorschlag der Regeln' : `${zurueck.length} Vorschläge der Regeln`} zurückgehalten`
+        + ` – ${[...new Set(zurueck.map((v) => urteil(v.nr)!.grund))].slice(0, 2).join(' / ')}` : '',
+      haiku.zeile ?? '',
+    ].filter(Boolean).map((t) => (/[.!?]$/.test(t) ? t : `${t}.`)).join(' ') || null;
+    if (zurueck.length) console.log(`[ki-tagesanalyse] Haiku hält zurück: ${zurueck.map((v) => `${v.titel} (${urteil(v.nr)!.grund})`).join(' | ')}`);
 
     // ---- Rückblick auf gestern ------------------------------------------------------------------------
     const g = tagInfos.find((t) => t.tag === gestern);
     const b = tb.get(gestern);
-    const offenGesamt = vorhanden.filter((v) => v.status === 'offen' && v.art !== 'info').length + vorschlaege.length;
+    const offenGesamt = vorhanden.filter((v) => v.status === 'offen' && v.art !== 'info').length - zurueck.filter((x) => !x.neu).length + durch;
     const teile: string[] = [];
     if (!g || !b) {
       teile.push(`Für ${dm(gestern)} fehlen Messwerte oder die Tagesnote – kein Rückblick möglich.`);
@@ -465,17 +502,17 @@ Deno.serve(async (req) => {
       if (g.art === 'sonnig' && (g.einsp ?? 0) >= 2) teile.push(`${zahl(g.einsp!)} kWh Sonnenstrom gingen ins Netz.`);
       if (g.note != null) teile.push(`Tagesnote ${Math.round(g.note)} von 100.`);
     }
-    teile.push(vorschlaege.length ? `Dazu habe ich ${vorschlaege.length === 1 ? 'einen Vorschlag' : `${vorschlaege.length} Vorschläge`}.`
+    teile.push(durch ? `Dazu habe ich ${durch === 1 ? 'einen Vorschlag' : `${durch} Vorschläge`}.`
       : offenGesamt ? 'Neue Vorschläge gibt es heute keine.' : 'Es gibt nichts zu entscheiden.');
     if (haikuZeile) teile.push(haikuZeile);
     const text = teile.join(' ');
     await sb.from('ki_tagespaket').upsert({
-      tag: gestern, text, note: g?.note ?? null, vorschlaege: vorschlaege.length, erstellt_at: new Date().toISOString(),
+      tag: gestern, text, note: g?.note ?? null, vorschlaege: durch, erstellt_at: new Date().toISOString(),
       zahlen: g ? { art: g.art, pv_kwh: g.pv, einspeisung_kwh: g.einsp, raeume: g.raeume.map((x) => ({ raum: x.raum, min_unter_eco: x.min_unter_eco, t_morgen: x.t_morgen, t_max: x.t_max })) } : null,
     }, { onConflict: 'tag' });
 
-    console.log(`[ki-tagesanalyse] ${gestern}: ${n} Tage, ${vorschlaege.length} Vorschläge (davon ${ruecknahmen.length} Rücknahmen), ${infoAuswahl.length} Infos`);
-    return json({ ok: true, tag: gestern, tage: n, vorschlaege: vorschlaege.length, ruecknahmen: ruecknahmen.length, infos: infoAuswahl.length, text });
+    console.log(`[ki-tagesanalyse] ${gestern}: ${n} Tage, ${durch} Vorschläge (davon ${ruecknahmen.length} Rücknahmen), ${zurueck.length} von Haiku zurückgehalten, ${infoAuswahl.length} Infos`);
+    return json({ ok: true, tag: gestern, tage: n, vorschlaege: durch, ruecknahmen: ruecknahmen.length, zurueckgehalten: zurueck.length, infos: infoAuswahl.length, text });
   } catch (e) {
     console.error('[ki-tagesanalyse] fatal', e);
     try { await sb.rpc('protokoll_add', { p_kind: 'fehler', p_room: null, p_title: 'KI-Tagesanalyse fehlgeschlagen', p_detail: String(e) }); } catch { /* egal */ }
