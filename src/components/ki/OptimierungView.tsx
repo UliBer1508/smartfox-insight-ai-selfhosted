@@ -6,6 +6,7 @@
 // 22.11.2026 (Uli): „Ich möchte sehen, wie sie sich ändern pro Woche, Monat, Jahr“ + „die Rechnung der Salzburg AG dazu
 // vergleichen“ → Zeitraum Woche/Monat/Jahr (Zeitlogik aus verlaufZeit wie „Verlauf und Wirkung“), Vergleich mit der
 // Vorperiode je Tag, Verlauf je Woche/Monat (optimierung_verlauf), Abgleich mit der Rechnung (stromrechnung_abgleich).
+import { wirkungText, type Wirkung2 } from './wirkungText';
 import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
@@ -35,7 +36,7 @@ interface Daten {
   tage_min?: number; tage_normal?: number; stand?: string | null; bewertet_bis?: string | null; // SQL 48 (22.11.2026)
   ziel: { kwh_je_hgt?: number } | null; planer_modus: 'aus' | 'schatten' | 'steuern' | null;
 }
-interface Wirkung { urteil?: string; note_vorher?: number; note_nachher?: number; kwh_je_hgt_vorher?: number | null; kwh_je_hgt_nachher?: number | null }
+type Wirkung = Wirkung2;
 interface Entschieden { id: string; titel: string; entschieden_at: string; status: string; wirkung: Wirkung | null }
 
 type Ampel = 'gut' | 'mittel' | 'schlecht' | 'neutral';
@@ -143,16 +144,8 @@ function VorschlagKarte({ v, onJa, onNein }: { v: KiVorschlag; onJa: () => Promi
   );
 }
 
-const urteilText = (w: Wirkung | null): { text: string; ampel: Ampel } => {
-  if (!w) return { text: 'Wirkung wird nach 3 Tagen gemessen', ampel: 'neutral' };
-  const kwh = w.kwh_je_hgt_vorher != null && w.kwh_je_hgt_nachher != null
-    ? ` · ${n(w.kwh_je_hgt_vorher, 2)} → ${n(w.kwh_je_hgt_nachher, 2)} kWh je Heizgradtag` : '';
-  const note = w.note_vorher != null ? ` · Tagesnote ${w.note_vorher} → ${w.note_nachher}` : '';
-  if (w.urteil === 'besser') return { text: `hat geholfen${kwh}${note}`, ampel: 'gut' };
-  if (w.urteil === 'schlechter') return { text: `hat nicht geholfen${kwh}${note}`, ampel: 'schlecht' };
-  if (w.urteil === 'gleich') return { text: `keine klare Wirkung${kwh}${note}`, ampel: 'neutral' };
-  return { text: 'nicht messbar (zu wenige Tage)', ampel: 'neutral' };
-};
+// 10.12.2026: eine Wirkungsmessung für alle Ansichten (SQL 66, wirkungText.ts) statt Tagesnote/Heizgradtag nach 3 Tagen
+const urteilText = (w: Wirkung | null): { text: string; ampel: Ampel } => { const u = wirkungText(w); return { text: u.text, ampel: u.ampel }; };
 
 export function OptimierungView({ onNavigate }: { onNavigate: (tab: 'overview' | 'ki' | 'settings') => void }) {
   const [d, setD] = useState<Daten | null>(null);
@@ -402,7 +395,7 @@ export function OptimierungView({ onNavigate }: { onNavigate: (tab: 'overview' |
         <div className="rounded-xl border bg-card p-4 space-y-3">
           <div className="flex flex-wrap justify-between items-baseline gap-2">
             <div className="font-semibold">Was du jetzt ändern solltest – Vorschläge der KI</div>
-            <span className="text-xs text-muted-foreground">Die KI ändert nichts selbst. Wirkung wird 3 Tage nach Übernahme gemessen.</span>
+            <span className="text-xs text-muted-foreground">Die KI ändert nichts selbst. Die Wirkung wird 7 Tage lang gemessen, Sonne herausgerechnet.</span>
           </div>
           {ki.loading ? <div className="text-sm text-muted-foreground">Lade Vorschläge …</div>
             : offen.length > 0

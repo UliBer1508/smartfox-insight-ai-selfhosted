@@ -6,6 +6,7 @@
 import { useMemo } from 'react';
 import { Area, CartesianGrid, ComposedChart, Legend, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { ACHSE, FARBEN, Kachel, TIP, TZ, num } from './planerTeile';
+import { wirkungText, type Wirkung2 } from './wirkungText';
 
 export type Periode = 'tag' | 'woche' | 'monat' | 'jahr';
 export type Vergleich = 'vor' | 'vorjahr' | 'aus';
@@ -16,7 +17,11 @@ export type ETag = {
   soc_min: number | null; soc_max: number | null; raum_h_unter_eco: number | null; planer_netz_kwh: number | null;
   netz_kosten_eur: number | null; einspeise_erloes_eur: number | null; stunden: number;
 };
-export type KiVorschlag = { ts: number; titel: string; wert: string };
+export type KiVorschlag = { id?: string; ts: number; titel: string; wert: string; wirkung?: Wirkung2 | null };
+/** raum_verlauf (SQL 66): Heizstrom je Raum im Zeitraum. */
+export type RaumZeile = { room_id: string; raum: string; tage: number; kwh: number; kwh_tag: number; eur: number; anteil_pct: number | null;
+  t_mittel: number | null; w_je_k: number | null; gebaeude: boolean; tage_unter_min: number };
+export type RaumVerlauf = { von: string; bis: string; tage: number; daten_seit: string | null; kwh: number | null; median_w_je_k: number | null; raeume: RaumZeile[] };
 
 const BATT_KWH = 13.8;
 const MONATE = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'];
@@ -64,7 +69,8 @@ function KachelV({ k, v, s, d, vglName }: { k: string; v: string; s?: string; d:
 export function VerlaufAnsicht(p: {
   periode: Periode; setPeriode: (x: Periode) => void; titel: string; zurueck: () => void; vor: (() => void) | null;
   vergleich: Vergleich; setVergleich: (x: Vergleich) => void; vglTitel: string;
-  stunden: EStunde[]; vglStunden: EStunde[]; tage: ETag[]; vglTage: ETag[]; alleTage: ETag[]; vorschlaege: KiVorschlag[]; vonMs: number; bisMs: number; vglVonMs: number | null;
+  stunden: EStunde[]; vglStunden: EStunde[]; tage: ETag[]; vglTage: ETag[]; alleTage: ETag[]; vorschlaege: KiVorschlag[];
+  raeume: RaumVerlauf | null; vglRaeume: RaumVerlauf | null; vonMs: number; bisMs: number; vglVonMs: number | null;
 }) {
   const { periode, vergleich } = p;
   const stuendlich = periode === 'tag' || periode === 'woche';
@@ -144,19 +150,12 @@ export function VerlaufAnsicht(p: {
   const tipLabel = (i: number) => punkte[i]?.label ?? '';
   const einheit = stuendlich ? 'kW' : 'kWh';
 
-  // Wirkung je KI-Vorschlag: 3 Tage vorher → 3 Tage nachher (Genehmigungstag zählt nicht) – unabhängig vom Zeitraum
-  const wirkung = nummeriert.map(x => {
-    const d0 = tagLokal(x.ts * 1000);
-    const i = p.alleTage.findIndex(t => t.tag === d0);
-    const vor = i < 0 ? [] : p.alleTage.slice(Math.max(0, i - 3), i);
-    const nach = i < 0 ? [] : p.alleTage.slice(i + 1, i + 4).filter(t => t.stunden >= 23);
-    const gleich = nummeriert.find(y => y.n < x.n && tagLokal(y.ts * 1000) === d0);
-    const w = (f: (t: ETag) => number | null) => [mittel(vor.map(f)), mittel(nach.map(f))] as const;
-    return { ...x, nTage: nach.length, gleich: gleich?.n ?? null, netz: w(t => t.netz_kwh), eco: w(t => t.raum_h_unter_eco), leer: w(t => t.netz_batt_leer_kwh), kosten: w(t => t.netz_kosten_eur) };
-  }).filter(x => x.ts * 1000 < p.bisMs).reverse();
-  const pfeil = ([a, b]: readonly [number | null, number | null], e: string, dz = 1) => (a == null || b == null ? '–' : `${num(a, dz)} → ${num(b, dz)} ${e}`);
-  const besser = ([a, b]: readonly [number | null, number | null]) => (a == null || b == null ? null : b < a);
-  const farbe = (x: boolean | null) => (x == null ? '' : x ? 'text-success' : 'text-destructive');
+  // Wirkung je KI-Vorschlag (10.12.2026, SQL 66): gemessen in der Datenbank (ki_wirkung) – 7 Tage vorher/nachher, dort wo die
+  // Änderung wirkt (Raum bzw. Haus), Sonne herausgerechnet, mit Messunsicherheit. Hier nur noch Anzeige.
+  const nrVonId = (id: string) => nummeriert.find(y => y.id === id)?.n ?? null;
+  const wirkung = nummeriert.filter(x => x.ts * 1000 < p.bisMs).reverse();
+  const farbeAmpel = (a: 'gut' | 'schlecht' | 'neutral') => (a === 'gut' ? 'text-success' : a === 'schlecht' ? 'text-destructive' : 'text-muted-foreground');
+  const vglRaum = new Map((p.vglRaeume?.raeume ?? []).map(r => [r.room_id, r]));
 
   // Segment-Leiste wie Heizung München (12.11.2026): graue Leiste, aktiver Teil hell hervorgehoben
   const Leiste = ({ children }: { children: React.ReactNode }) => (
@@ -285,28 +284,31 @@ export function VerlaufAnsicht(p: {
       )}
 
       <div className="space-y-2">
-        <div className="text-sm font-medium">KI-Vorschläge: genehmigt und Wirkung (3 Tage vorher → 3 Tage nachher)</div>
-        {wirkung.length === 0 ? <div className="text-sm text-muted-foreground">Bis zu diesem Zeitraum wurde kein Vorschlag genehmigt.</div> : (
+        <div className="text-sm font-medium">Räume: wohin der Heizstrom geht</div>
+        {!p.raeume || p.raeume.raeume.length === 0
+          ? <div className="text-sm text-muted-foreground">Für diesen Zeitraum gibt es noch keine Raumwerte{p.raeume?.daten_seit ? ` (gespeichert ab ${tm(p.raeume.daten_seit)}, jeweils nachts für den Vortag)` : ' (SQL 66 noch nicht ausgeführt)'}.</div>
+          : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead className="text-xs text-muted-foreground text-left">
-                <tr><th className="py-1 pr-3 font-normal">Nr.</th><th className="pr-3 font-normal">genehmigt</th><th className="pr-3 font-normal">Vorschlag</th><th className="pr-3 font-normal">Netz je Tag</th><th className="pr-3 font-normal">Kosten je Tag</th><th className="pr-3 font-normal">Haus unter Eco</th><th className="pr-3 font-normal">Netz bei leerer Batterie</th><th className="font-normal">Urteil</th></tr>
+                <tr><th className="py-1 pr-3 font-normal">Raum</th><th className="pr-3 font-normal text-right">kWh je Tag</th><th className="pr-3 font-normal text-right">Anteil</th>
+                  <th className="pr-3 font-normal text-right">Wert zum Netzpreis</th>{p.vglRaeume && <th className="pr-3 font-normal text-right">je Tag ggü. {vglName}</th>}
+                  <th className="pr-3 font-normal text-right">Wärmebedarf je °C</th><th className="font-normal text-right">Tage unter Min</th></tr>
               </thead>
               <tbody>
-                {wirkung.map(w => {
-                  const b = [besser(w.netz), besser(w.eco), besser(w.leer)];
-                  const urteil = w.nTage === 0 ? 'zu früh' : w.gleich ? `nicht trennbar von Nr. ${w.gleich}` : w.nTage < 3 ? `vorläufig (${w.nTage} von 3 Tagen)`
-                    : b.filter(x => x === true).length >= 2 ? 'besser' : b.filter(x => x === false).length >= 2 ? 'schlechter' : 'gemischt';
+                {p.raeume.raeume.map(r => {
+                  const v = vglRaum.get(r.room_id);
+                  const dd = v && v.kwh_tag > 0.3 ? delta(r.kwh_tag, v.kwh_tag, true) : null;
                   return (
-                    <tr key={w.n} className="border-t align-top">
-                      <td className="py-1 pr-3 font-bold" style={{ color: 'var(--c-ki)' }}>▼{w.n}</td>
-                      <td className="pr-3 whitespace-nowrap">{new Date(w.ts * 1000).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: TZ })}</td>
-                      <td className="pr-3">{w.titel}<br /><span className="text-xs text-muted-foreground tabular-nums">{w.wert}</span></td>
-                      <td className={`pr-3 tabular-nums whitespace-nowrap ${farbe(b[0])}`}>{pfeil(w.netz, 'kWh')}</td>
-                      <td className={`pr-3 tabular-nums whitespace-nowrap ${farbe(besser(w.kosten))}`}>{pfeil(w.kosten, '€', 2)}</td>
-                      <td className={`pr-3 tabular-nums whitespace-nowrap ${farbe(b[1])}`}>{pfeil(w.eco, 'h', 0)}</td>
-                      <td className={`pr-3 tabular-nums whitespace-nowrap ${farbe(b[2])}`}>{pfeil(w.leer, 'kWh')}</td>
-                      <td className="text-muted-foreground">{urteil}</td>
+                    <tr key={r.room_id} className="border-t align-top">
+                      <td className="py-1 pr-3">{r.raum}{r.gebaeude && <span className="ml-2 rounded-full bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 px-2 py-0.5 text-[11px] font-medium"
+                        title="Braucht je °C Unterschied innen–außen mehr als doppelt so viel wie der mittlere Raum. Die Ursache liegt meist im Gebäude (Decke, Dach, Raumhöhe), nicht in der Steuerung – Temperatur senken bringt hier wenig.">Gebäude</span>}</td>
+                      <td className="pr-3 tabular-nums text-right">{num(r.kwh_tag, 1)}</td>
+                      <td className="pr-3 tabular-nums text-right">{r.anteil_pct == null ? '–' : `${r.anteil_pct} %`}</td>
+                      <td className="pr-3 tabular-nums text-right whitespace-nowrap">{num(r.eur, 2)} €</td>
+                      {p.vglRaeume && <td className={`pr-3 tabular-nums text-right ${dd ? (dd.gut ? 'text-success' : 'text-destructive') : 'text-muted-foreground'}`}>{dd ? dd.text : '–'}</td>}
+                      <td className="pr-3 tabular-nums text-right whitespace-nowrap">{r.w_je_k == null ? '–' : `${num(r.w_je_k, 1)} W`}</td>
+                      <td className={`tabular-nums text-right ${r.tage_unter_min > 0 ? 'text-destructive' : ''}`}>{r.tage_unter_min} / {r.tage}</td>
                     </tr>
                   );
                 })}
@@ -314,7 +316,45 @@ export function VerlaufAnsicht(p: {
             </table>
           </div>
         )}
-        <div className="text-xs text-muted-foreground">Grün = besser, rot = schlechter. Vorher/nachher hängt auch am Wetter – die Gegenrechnung des Planers (Netz bei gleicher Sonne) ist der fairere Vergleich.</div>
+        <div className="text-xs text-muted-foreground">Heizstrom je Raum = Heizzeit × gemessene Raumleistung, {p.raeume ? `${p.raeume.tage} Tage` : ''}. Wert zum Netzpreis: so viel kostet der Raum, wenn der Strom aus dem Netz kommt (ein Teil kommt aus PV und Batterie).
+          Wärmebedarf je °C: mittlere Heizleistung je Grad Unterschied innen–außen – zeigt, welche Räume viel Wärme verlieren. Im Wohnzimmer fehlt die Wärme vom Kamin, der Wert ist dort eher zu klein.</div>
+      </div>
+
+      <div className="space-y-2">
+        <div className="text-sm font-medium">KI-Vorschläge: genehmigt und Wirkung (7 Tage vorher → 7 Tage nachher, Sonne herausgerechnet)</div>
+        {wirkung.length === 0 ? <div className="text-sm text-muted-foreground">Bis zu diesem Zeitraum wurde kein Vorschlag genehmigt.</div> : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="text-xs text-muted-foreground text-left">
+                <tr><th className="py-1 pr-3 font-normal">Nr.</th><th className="pr-3 font-normal">genehmigt</th><th className="pr-3 font-normal">Vorschlag</th><th className="pr-3 font-normal">gemessen an</th><th className="pr-3 font-normal">Heizstrom je Tag</th><th className="pr-3 font-normal">unter Min</th><th className="font-normal">Urteil</th></tr>
+              </thead>
+              <tbody>
+                {wirkung.map(w => {
+                  const x = w.wirkung ?? null;
+                  const u = wirkungText(x, nrVonId);
+                  const neu = Number(x?.version) === 2;
+                  return (
+                    <tr key={w.n} className="border-t align-top">
+                      <td className="py-1 pr-3 font-bold" style={{ color: 'var(--c-ki)' }}>▼{w.n}</td>
+                      <td className="pr-3 whitespace-nowrap">{new Date(w.ts * 1000).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: TZ })}</td>
+                      <td className="pr-3">{w.titel}<br /><span className="text-xs text-muted-foreground tabular-nums">{w.wert}</span></td>
+                      <td className="pr-3 whitespace-nowrap text-muted-foreground">{neu ? (x!.ebene === 'raum' ? (x!.raum ?? 'Raum') : 'ganzes Haus') : '–'}</td>
+                      <td className="pr-3 tabular-nums whitespace-nowrap">{neu && x!.kwh_tag_vorher != null
+                        ? <>{num(x!.kwh_tag_vorher, 2)} → {x!.kwh_tag_nachher == null ? '…' : num(x!.kwh_tag_nachher, 2)} kWh{x!.kwh_tag_erwartet != null && <span className="text-xs text-muted-foreground"><br />erwartet {num(x!.kwh_tag_erwartet, 2)}</span>}</>
+                        : '–'}</td>
+                      <td className="pr-3 tabular-nums whitespace-nowrap text-muted-foreground">{neu && x!.unter_min_vorher != null ? `${num(Number(x!.unter_min_vorher), 0)} → ${x!.unter_min_nachher == null ? '…' : num(Number(x!.unter_min_nachher), 0)}${x!.unter_min_einheit === 'Tage' ? ' Tage' : ' h'}` : '–'}</td>
+                      <td className={farbeAmpel(u.ampel)} title={u.text}>{u.kurz}{neu && !x!.final && u.kurz !== 'zu früh' ? ' (vorläufig)' : ''}
+                        {neu && x!.urteil === 'nicht trennbar' && <span className="block text-xs text-muted-foreground">{u.text.replace(/^nicht trennbar – /, '').split(' · ')[0]}</span>}
+                        {neu && x!.urteil === 'nicht messbar' && x!.grund && <span className="block text-xs text-muted-foreground">{x!.grund}</span>}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <div className="text-xs text-muted-foreground">Gemessen wird dort, wo die Änderung wirkt: Raumwerte am Heizstrom des Raums, Hauswerte am Heizstrom des Hauses (Warmwasser und Auto zählen nie mit).
+          „Erwartet“ = was der Raum bei der Sonne dieser Tage ohne Änderung gebraucht hätte (aus den 7 Tagen vorher gelernt). „Nicht messbar“ = die Änderung ist kleiner als die normale Schwankung; „nicht trennbar“ = im selben Zeitraum wurde noch etwas geändert. Eine Änderung zur Zeit macht jede messbar.</div>
       </div>
     </div>
   );

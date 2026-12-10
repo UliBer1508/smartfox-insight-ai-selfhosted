@@ -13,7 +13,7 @@ const db = supabase as any; // SQL 61/64 noch nicht in types.ts
 
 type Zahlen = {
   vorgeschlagen?: number; regel_ideen?: number; genehmigt?: number; abgelehnt?: number;
-  besser?: number; waermer?: number; gleich?: number; schlechter?: number;
+  weniger?: number; mehr?: number; nicht_messbar?: number;   // Wirkung nach 7 Tagen (SQL 66)
 };
 type Woche = { bis: string; von: string; urteil: string | null; text: string; netz_batt_je_hgt: number | null; urteil_basis: string | null };
 type Bilanz = {
@@ -24,7 +24,7 @@ type Bilanz = {
 
 const zeile = (z: Zahlen) =>
   `${z.vorgeschlagen ?? 0} Vorschläge${z.regel_ideen ? ` (davon ${z.regel_ideen} Regel-Ideen)` : ''}, ${z.genehmigt ?? 0} genehmigt, `
-  + `davon ${z.besser ?? 0} besser · ${z.waermer ? `${z.waermer} wärmer · ` : ''}${z.gleich ?? 0} gleich · ${z.schlechter ?? 0} schlechter`;
+  + `gemessen: ${z.weniger ?? 0} weniger Strom · ${z.mehr ?? 0} mehr · ${z.nicht_messbar ?? 0} nicht messbar`;
 
 const FARBE: Record<string, string> = {
   besser: 'text-emerald-700 dark:text-emerald-400', wärmer: 'text-sky-700 dark:text-sky-400',
