@@ -15,6 +15,7 @@ import { useKiPending } from '@/hooks/useKiPending';
 import { PlanerView } from './PlanerView';
 import { VerlaufView } from './VerlaufView';
 import { OptimierungView } from './OptimierungView';
+import { UeberblickView } from './UeberblickView';
 import { num } from './planerTeile';
 import { Klappabschnitt } from '@/components/layout/Klappabschnitt';
 
@@ -142,10 +143,13 @@ function Steuerung({ rooms, onNavigate }: { rooms: Room[]; onNavigate: (tab: 'ov
 export function AutoSteuerung({ rooms, onNavigate }: { rooms: Room[]; onNavigate: (tab: 'overview' | 'ki' | 'settings') => void }) {
   return (
     <div className="space-y-6">
-      <Klappabschnitt id="auto-wo-stehen-wir" n={1} titel="Wo stehen wir?" frage="Was kostet der Strom, was spart die PV – wohin wollen wir und was sollten wir ändern?"><OptimierungView onNavigate={onNavigate} /></Klappabschnitt>
-      <Klappabschnitt id="auto-verlauf" n={2} titel="Verlauf und Wirkung" frage="Wird es besser – Netz, Haus, Batterie, Kosten – und was haben die KI-Vorschläge bewirkt?"><VerlaufView /></Klappabschnitt>
-      <Klappabschnitt id="auto-steuerung" n={3} titel="Steuerung" frage="Wer entscheidet – und wie greife ich ein?"><Steuerung rooms={rooms} onNavigate={onNavigate} /></Klappabschnitt>
-      <Klappabschnitt id="auto-plan" n={4} titel="Plan" frage="Was macht der Planer in den nächsten 24 Stunden?"><PlanerView rooms={rooms} /></Klappabschnitt>
+      {/* 10.12.2026: zuerst der Überblick (vier Fragen), alles Bisherige unverändert darunter – neu zugeklappt (neue ids, damit der alte Zustand „offen“ nicht greift) */}
+      <Klappabschnitt id="auto-ueberblick" n={1} titel="Überblick" frage="Was hat der Strom gekostet, wohin geht er, wird die Sonne genutzt – und was ist zu entscheiden?"><UeberblickView onNavigate={onNavigate} /></Klappabschnitt>
+      <div className="text-xs text-muted-foreground pt-2">Details – wie bisher, zugeklappt</div>
+      <Klappabschnitt id="auto-wo-stehen-wir-2" n={2} standardZu titel="Wo stehen wir?" frage="Was kostet der Strom, was spart die PV – wohin wollen wir und was sollten wir ändern?"><OptimierungView onNavigate={onNavigate} /></Klappabschnitt>
+      <Klappabschnitt id="auto-verlauf-2" n={3} standardZu titel="Verlauf und Wirkung" frage="Wird es besser – Netz, Haus, Batterie, Kosten – und was haben die KI-Vorschläge bewirkt?"><VerlaufView /></Klappabschnitt>
+      <Klappabschnitt id="auto-steuerung-2" n={4} standardZu titel="Steuerung" frage="Wer entscheidet – und wie greife ich ein?"><Steuerung rooms={rooms} onNavigate={onNavigate} /></Klappabschnitt>
+      <Klappabschnitt id="auto-plan-2" n={5} standardZu titel="Plan" frage="Was macht der Planer in den nächsten 24 Stunden?"><PlanerView rooms={rooms} /></Klappabschnitt>
     </div>
   );
 }

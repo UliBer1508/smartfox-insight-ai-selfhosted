@@ -124,7 +124,7 @@ function ZielZeile({ titel, jetzt, ziel, breite, marke, farbe, hinweis, label, e
   );
 }
 
-function VorschlagKarte({ v, onJa, onNein }: { v: KiVorschlag; onJa: () => Promise<void>; onNein: () => Promise<void> }) {
+export function VorschlagKarte({ v, onJa, onNein }: { v: KiVorschlag; onJa: () => Promise<void>; onNein: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const run = async (f: () => Promise<void>) => { setBusy(true); try { await f(); } finally { setBusy(false); } };
   return (

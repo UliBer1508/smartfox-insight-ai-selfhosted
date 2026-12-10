@@ -6,14 +6,16 @@ import { Card, CardContent } from '@/components/ui/card';
 const lesen = (k: string) => { try { return localStorage.getItem(k); } catch { return null; } };
 const schreiben = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* ohne Speicher: nur für diese Sitzung */ } };
 
-export function Klappabschnitt({ id, n, titel, frage, rechts, karte = false, farbe = 'bg-violet-600 text-white', children }: {
+export function Klappabschnitt({ id, n, titel, frage, rechts, karte = false, farbe = 'bg-violet-600 text-white', standardZu = false, children }: {
   /** eindeutig je Abschnitt, z. B. „auto-plan“ – Schlüssel für den gemerkten Zustand */
   id: string; n: number; titel: string; frage?: string; rechts?: React.ReactNode;
   /** true: ganzer Abschnitt in einer Karte (Analyse), sonst Überschrift über dem Inhalt */
-  karte?: boolean; farbe?: string; children: React.ReactNode;
+  karte?: boolean; farbe?: string;
+  /** zugeklappt, solange auf diesem Gerät noch nichts gemerkt ist (10.12.2026: Details unter dem Überblick) */
+  standardZu?: boolean; children: React.ReactNode;
 }) {
   const key = `abschnitt-zu:${id}`;
-  const [zu, setZu] = useState(() => lesen(key) === '1');
+  const [zu, setZu] = useState(() => { const v = lesen(key); return v == null ? standardZu : v === '1'; });
   const umschalten = () => { setZu(z => { schreiben(key, z ? '0' : '1'); return !z; }); };
   // Darstellung wie Heizung München (12.11.2026): jeder Abschnitt ist eine Karte, Kopf ganz als Knopf,
   // Nummer links, Titel + Frage, Pfeil ▶ rechts (dreht beim Aufklappen nach unten).
