@@ -1,8 +1,9 @@
 // KI › Verlauf und Wirkung (12.11.2026): lädt energie_stunde / energie_tag (SQL 35) und die genehmigten KI-Vorschläge.
+// 10.12.2026: dazu Heizstrom je Raum (raum_verlauf, SQL 66) und die Wirkung je Vorschlag (ki_vorschlaege.wirkung).
 import { useEffect, useMemo, useState } from 'react';
 import { Card, CardContent } from '@/components/ui/card';
 import { supabase } from '@/integrations/supabase/client';
-import { EStunde, ETag, KiVorschlag, Periode, Vergleich, VerlaufAnsicht } from './VerlaufAnsicht';
+import { EStunde, ETag, KiVorschlag, Periode, RaumVerlauf, Vergleich, VerlaufAnsicht } from './VerlaufAnsicht';
 import { bereich, heuteWien, vergleichAnker, verschieben, wienMs } from './verlaufZeit';
 
 const db = supabase as any; // Tabellen aus SQL 35 noch nicht in types.ts
@@ -22,6 +23,8 @@ export function VerlaufView() {
   const [vorschlaege, setVorschlaege] = useState<KiVorschlag[]>([]);
   const [stunden, setStunden] = useState<EStunde[]>([]);
   const [vglStunden, setVglStunden] = useState<EStunde[]>([]);
+  const [raeume, setRaeume] = useState<RaumVerlauf | null>(null);
+  const [vglRaeume, setVglRaeume] = useState<RaumVerlauf | null>(null);
   const [fehler, setFehler] = useState<string | null>(null);
 
   const b = useMemo(() => bereich(periode, anker), [periode, anker]);
@@ -35,12 +38,13 @@ export function VerlaufView() {
     const load = async () => {
       const [t, k] = await Promise.all([
         db.from('energie_tag').select('*').order('tag').limit(5000),
-        db.from('ki_vorschlaege').select('entschieden_at, titel, alt_wert, entschieden_wert, einheit').eq('art', 'vorschlag').eq('status', 'genehmigt').order('entschieden_at'),
+        db.from('ki_vorschlaege').select('id, entschieden_at, titel, alt_wert, entschieden_wert, einheit, wirkung').eq('art', 'vorschlag').eq('status', 'genehmigt').order('entschieden_at'),
       ]);
       if (!alive) return;
       if (t.error) setFehler(t.error.message.includes('energie_tag') ? 'SQL 35 ist noch nicht ausgeführt.' : t.error.message);
       setAlleTage(t.data ?? []);
       setVorschlaege((k.data ?? []).filter((x: any) => x.entschieden_at).map((x: any) => ({
+        id: x.id, wirkung: x.wirkung ?? null,
         ts: Math.floor(Date.parse(x.entschieden_at) / 1000), titel: String(x.titel ?? '').replace(/\?$/, ''),
         wert: `${x.alt_wert ?? '–'} → ${x.entschieden_wert ?? '–'}${x.einheit ? ` ${x.einheit}` : ''}`,
       })));
@@ -49,6 +53,19 @@ export function VerlaufView() {
     const id = setInterval(() => { if (document.visibilityState === 'visible') load(); }, 15 * 60_000);
     return () => { alive = false; clearInterval(id); };
   }, []);
+
+  // Heizstrom je Raum (SQL 66, raum_tag) für Zeitraum und Vergleich – fehlt die Funktion noch, bleibt der Abschnitt leer
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      const [a, v] = await Promise.all([
+        db.rpc('raum_verlauf', { p_von: b.von, p_bis: b.bis }),
+        vb ? db.rpc('raum_verlauf', { p_von: vb.von, p_bis: vb.bis }) : Promise.resolve({ data: null }),
+      ]);
+      if (alive) { setRaeume(a.error ? null : a.data ?? null); setVglRaeume(v.error ? null : v.data ?? null); }
+    })();
+    return () => { alive = false; };
+  }, [b.von, b.bis, vb?.von, vb?.bis]);
 
   // Stundenwerte nur für Tag und Woche
   useEffect(() => {
@@ -73,7 +90,7 @@ export function VerlaufView() {
           vor={bereich(periode, naechster).von <= heuteWien() ? () => setAnker(naechster) : null}
           vergleich={vergleich} setVergleich={setVergleich} vglTitel={vb?.titel ?? ''}
           stunden={stunden} vglStunden={vglStunden} tage={tage} vglTage={vglTage} alleTage={alleTage}
-          vorschlaege={vorschlaege} vonMs={wienMs(b.von)} bisMs={wienMs(b.bis)} vglVonMs={vb ? wienMs(vb.von) : null} />
+          vorschlaege={vorschlaege} raeume={raeume} vglRaeume={vergleich === 'aus' ? null : vglRaeume} vonMs={wienMs(b.von)} bisMs={wienMs(b.bis)} vglVonMs={vb ? wienMs(vb.von) : null} />
       </CardContent>
     </Card>
   );

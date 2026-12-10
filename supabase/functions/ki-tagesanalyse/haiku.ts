@@ -187,11 +187,13 @@ So arbeitest du:
   für Dinge, die kein Wert lösen kann (z. B. Fühler prüfen) – und nur, wenn das Thema nicht in "bekannte_themen" steht.
 - Reicht kein Wert, weil die Logik selbst falsch ist, schreib eine Regel-Idee ("regel_vorschlag"): welche Regel, wie
   geändert, mit Zahlen. Nicht, wenn dieselbe Idee in "regel_ideen" offen, genehmigt oder kürzlich abgelehnt ist.
-- Wetter verändert alles: vergleiche über kWh je Heizgradtag (Heizung / (18 − Außentemperatur)) und ähnliche Tage.
-  Faustwert: 1 °C weniger in einem Raum ≈ 6 % weniger Heizstrom dort. Rechne die Ersparnis vorsichtig.
-- "wochenvergleich" zeigt je Woche, ob Netz+Batterie je Heizgradtag gesunken ist, und je genehmigter Änderung das
-  Urteil nach 7 Tagen. Was "schlechter" war, nicht wiederholen; was "besser" war, kann in anderen Räumen helfen.
-- "wirkung_frueherer_vorschlaege": abgelehnte oder wirkungslose Vorschläge nicht erneut machen.
+- Wetter verändert alles. Gemessen 10.12.2026: Der Heizstrom hängt in diesem Haus kaum an der Außentemperatur, stark aber
+  an der Sonne (≈ −0,6 kWh Heizung je kWh PV, Sonne durch die Südfenster). Vergleiche deshalb Tage mit ähnlicher PV.
+  Gemessen: 1 °C weniger in einem Raum ≈ 4 % weniger Heizstrom dort. Rechne die Ersparnis vorsichtig.
+- "wirkung_frueherer_vorschlaege": je genehmigter Änderung die Messung über 7 Tage vorher/nachher (Sonne herausgerechnet).
+  "weniger"/"mehr" = belegt; "nicht messbar" = kleiner als die Messunsicherheit; "nicht trennbar" = andere Änderungen im
+  selben Zeitraum. Was "mehr" brachte, nicht wiederholen. Abgelehnte Vorschläge nicht erneut machen. Mehrere Änderungen
+  gleichzeitig machen jede einzelne unmessbar – lieber ein Vorschlag, der wirkt, als drei kleine.
 - Nur Muster, die an mindestens 3 Tagen auftreten. Kleine Schritte (Temperaturen höchstens 1 °C, PV-Max 2 °C).
 - Ein Raum, der morgens unter Min liegt, braucht kein höheres Min (Ursache woanders).
 - Prüfe auch die Hauswerte: Wird PV eingespeist, während Räume unter PV-Max liegen (PV-Schwellen, Puffer)? Heizt die
@@ -323,9 +325,14 @@ function datenpaket(k: HaikuKontext, d: Awaited<ReturnType<typeof ladeDaten>>) {
 
   const zeitSort = (a: any, b: any) => String(a.created_at ?? a.tag).localeCompare(String(b.created_at ?? b.tag));
   const wirkung = [...k.vorhanden].filter((v) => ['vorschlag', 'regel'].includes(v.art) && v.status !== 'offen').sort(zeitSort).slice(-20).map((v) => ({
-    quelle: v.quelle, tag: v.tag, titel: v.titel, status: v.status, urteil_3_tage: v.wirkung?.urteil ?? null,
-    kwh_je_hgt: v.wirkung ? [v.wirkung.kwh_je_hgt_vorher, v.wirkung.kwh_je_hgt_nachher] : null,
-    urteil_7_tage: v.wirkung_woche?.urteil ?? null, aenderung_pct_7_tage: v.wirkung_woche?.aenderung_pct ?? null,
+    // 10.12.2026 (SQL 66): eine Messung – 7 Tage vorher/nachher, Raum bzw. Haus, Sonne herausgerechnet, mit Unsicherheit.
+    // Ältere Einträge ohne version 2 stammen aus dem 3-Tage-Bericht (maß vor allem das Wetter) und werden nicht weitergegeben.
+    quelle: v.quelle, tag: v.tag, titel: v.titel, status: v.status,
+    wirkung: Number(v.wirkung?.version) === 2 ? {
+      urteil: v.wirkung.urteil, endgueltig: !!v.wirkung.final, ebene: v.wirkung.ebene,
+      aenderung_pct: v.wirkung.aenderung_pct ?? null, unsicherheit_pct: v.wirkung.unsicherheit_pct ?? null,
+      ueberlagert: Array.isArray(v.wirkung.ueberlagert) ? v.wirkung.ueberlagert.length : 0, grund: v.wirkung.grund ?? null,
+    } : null,
   }));
   const frueher = [...k.vorhanden].filter((v) => v.quelle === 'haiku' && v.art !== 'regel').sort(zeitSort).slice(-12).reverse()
     .map((v) => ({ tag: v.tag, art: v.art, thema: v.belege?.thema ?? null, titel: v.titel, status: v.status }));
@@ -431,7 +438,7 @@ function pruefeVorschlag(v: any, k: HaikuKontext, log: string[], raumExtra: Map<
   const ersparnis = Number(v.einsparung_kwh_woche);
   return {
     quelle: 'haiku', art: 'vorschlag', titel: String(v.titel).slice(0, 200), was: String(v.was), warum: String(v.warum),
-    wirkung_text: `${String(v.wirkung_text)}${Number.isFinite(ersparnis) && ersparnis > 0 ? ` Geschätzt ca. ${zahl(ersparnis, 0)} kWh je Woche weniger.` : ''} Nach 3 Tagen kommt ein erster Wirkungsbericht, nach 7 Tagen das Urteil im Wochenvergleich.`,
+    wirkung_text: `${String(v.wirkung_text)}${Number.isFinite(ersparnis) && ersparnis > 0 ? ` Geschätzt ca. ${zahl(ersparnis, 0)} kWh je Woche weniger.` : ''} Die Wirkung wird 7 Tage lang gemessen (Sonne herausgerechnet, mit Messunsicherheit).`,
     parameter_key: key, scope: wl.scope, room_id: roomId, alt_wert: alt, neu_wert: neu,
     min_wert: lo, max_wert: hi, einheit: def.einheit, tage_basis: Number(v.tage_basis),
     belege: { von: 'haiku', thema: themaNorm(v.thema) || key, einsparung_kwh_woche: Number.isFinite(ersparnis) ? ersparnis : null },

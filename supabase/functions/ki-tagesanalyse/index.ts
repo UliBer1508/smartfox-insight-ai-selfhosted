@@ -8,8 +8,8 @@
 //   1. ki_tagespaket  – ein kurzer Rückblick auf gestern
 //   2. ki_vorschlaege – höchstens 3 Vorschläge, nur Werte aus der Whitelist (Stufe „suggest“), nur wenn
 //                       mindestens 3 Tage dafür sprechen; sonst höchstens eine Beobachtung (art = info)
-//   3. Wirkungsbericht – 3 Tage nach jeder Genehmigung: Tagesnote vorher/nachher; wurde es schlechter,
-//                       ein Rücknahme-Vorschlag
+//   3. Rücknahme      – nur wenn die Wirkungsmessung (SQL 66, ki_wirkung: 7 Tage vorher/nachher, Sonne
+//                       herausgerechnet) belegt, dass eine Spar-Änderung mehr Strom brauchte oder Min öfter verfehlt wurde
 // Die KI ändert nichts selbst – geschrieben wird erst, wenn Uli in der App genehmigt.
 //
 // Aufruf: POST (ohne Body) · Test: POST ?tag=2026-11-03 (wertet diesen Tag als „gestern“ aus)
@@ -65,9 +65,7 @@ const LABEL: Record<string, string> = {
   night_start_time: 'Nacht ab',
   night_end_time: 'Nacht bis',
 };
-// Werte, bei denen „kleiner“ heißt: weniger heizen → Wirkung am Heizstrom je Heizgradtag messen.
-// Bei allen anderen (z. B. PV-Schwellen, Priorität) misst der 3-Tage-Bericht die Tagesnote; das Urteil über den
-// Heizstrom kommt aus dem Wochenvergleich (7 Tage vorher/nachher, SQL 64).
+// Werte, bei denen „kleiner“ heißt: weniger heizen. Misst ki_wirkung (SQL 66) danach MEHR Heizstrom, folgt eine Rücknahme.
 const SPAR_WENN_KLEINER = new Set(['wait_min_temp', 'eco_temp', 'max_grid_heating_power_w', 'heating_power_w',
   'planer_gewicht_ziel', 'ziel_abschalt_ueber_c', 'nacht_spitze_ueber_ziel_c', 'min_vorlauf_c', 'presence_lead_hours']);
 
@@ -280,7 +278,7 @@ Deno.serve(async (req) => {
           wirkung_text: (Number.isFinite(laenger)
               ? `Der Raum kühlt nachts gemessen um ${zahl(abk, 2)} °C je Stunde ab – mit ${zahl(neu)} °C kommt er etwa ${zahl(laenger, 1)} Stunden länger ohne Heizen aus. `
               : '')
-            + `Was nachts nicht geheizt wird, holt an Sonnentagen die PV nach. Nach ${WIRKUNG_TAGE} Nächten prüfe ich Heiz-kWh je Nacht und ob ${zahl(neu)} °C gehalten wurde.`,
+            + `Was nachts nicht geheizt wird, holt an Sonnentagen die PV nach. Die Wirkung wird 7 Tage lang am Heizstrom dieses Raums gemessen (Sonne herausgerechnet), dazu ob ${zahl(neu)} °C gehalten wurde.`,
           parameter_key: 'wait_min_temp', scope: 'room', room_id: r.id, alt_wert: alt, neu_wert: neu,
           min_wert: Math.max(eco - 2, Number(wlU.min_value ?? 0)), max_wert: Math.min(eco, Number(wlU.max_value ?? 99)), einheit: '°C',
           tage_basis: treffer.length,
@@ -317,7 +315,7 @@ Deno.serve(async (req) => {
           warum: `${r.name} hat an ${treffer.length} der letzten ${n} Tage Min gehalten und war tagsüber auf Normal. `
             + `Min liegt aber nur ${zahl(eco - alt)} °C unter Normal – so hat der Planer kaum Spielraum, Wärme in die Sonnenstunden zu verschieben, und muss nachts fast immer heizen.`,
           wirkung_text: 'Weniger Heizen nachts aus Batterie und Netz. Faustwert: etwa 6 % weniger Heizstrom je Grad in diesem Raum. '
-            + `Nach ${WIRKUNG_TAGE} Tagen prüfe ich kWh je Heizgradtag und ob der Raum Min gehalten hat.`,
+            + 'Die Wirkung wird 7 Tage lang am Heizstrom dieses Raums gemessen (Sonne herausgerechnet), dazu ob der Raum Min gehalten hat.',
           parameter_key: 'wait_min_temp', scope: 'room', room_id: r.id, alt_wert: alt, neu_wert: neu,
           min_wert: Math.max(eco - 2, Number(wlU.min_value ?? 0)), max_wert: Math.min(eco, Number(wlU.max_value ?? 99)), einheit: '°C',
           tage_basis: treffer.length,
@@ -382,82 +380,40 @@ Deno.serve(async (req) => {
     // gibt es nicht mehr; die KI schlägt ihn nicht mehr vor. Ob Überschuss an andere Räume weitergegeben wird,
     // ist eine Frage der Steuerung (Priorität), nicht eines Raumwerts.
 
-    // ---- Wirkungsbericht 3 Tage nach einer Genehmigung ----------------------------------------------
-    const note = (t: string) => { const v = tb.get(t)?.note; return v != null ? Number(v) : null; };
+    // ---- Wirkung genehmigter Änderungen (10.12.2026, SQL 66, doc/FIX-WIRKUNG-UND-RAEUME-2026-12-10.md) ------
+    // Gemessen wird nur noch an einer Stelle: ki_wirkung() in der Datenbank – 7 Tage vorher / 7 Tage nachher, dort, wo die
+    // Änderung wirkt (Raum bzw. Haus), Sonne herausgerechnet, mit Messunsicherheit; nachts nach ki_vorschlaege.wirkung
+    // geschrieben. Der frühere 3-Tage-Bericht über die Tagesnote maß vor allem das Wetter (Nachrechnung 10.12.2026) und
+    // erzeugte Rücknahmen ohne Beleg. Rücknahme jetzt nur, wenn nach 7 Tagen belegt ist: eine Spar-Änderung hat messbar
+    // MEHR Heizstrom gebracht, oder der Raum/das Haus lag danach deutlich öfter unter Min. Einmal je Änderung.
     const ruecknahmen: Neu[] = [];
-    const wirkungUpdates: Array<{ id: string; wirkung: any }> = [];
     for (const v of vorhanden) {
-      if (!['genehmigt', 'geaendert'].includes(v.status) || v.wirkung || !v.entschieden_at || v.art !== 'vorschlag') continue;
-      const d = viennaDate(new Date(v.entschieden_at));
-      if (addDays(d, WIRKUNG_TAGE) > gestern) continue;    // noch keine 3 vollen Tage danach
-      const vorher = [1, 2, 3].map((i) => note(addDays(d, -i))).filter((x): x is number => x != null);
-      const nachher = [1, 2, 3].map((i) => note(addDays(d, i))).filter((x): x is number => x != null);
+      const w = v.wirkung;
+      if (!w || Number(w.version) !== 2 || !w.final || v.art !== 'vorschlag' || !['genehmigt', 'geaendert'].includes(v.status)) continue;
+      if (v.alt_wert == null || vorhanden.some((o) => o.art === 'ruecknahme' && o.bezug_id === v.id)) continue;
+      const wert = Number(v.entschieden_wert ?? v.neu_wert);
+      const spar = SPAR_WENN_KLEINER.has(v.parameter_key) && wert < Number(v.alt_wert);
+      const uv = Number(w.unter_min_vorher ?? 0), un = Number(w.unter_min_nachher ?? 0);
+      const minSchlechter = w.urteil !== 'nicht trennbar' && w.tage_nachher >= 5
+        && (v.room_id ? un > uv + 1 : un > uv * 1.5 + 5);
+      if (!((spar && w.urteil === 'mehr') || minSchlechter)) continue;
+      const d = String(w.ab);
       const label = LABEL[v.parameter_key] ?? v.parameter_key;
       const raum = v.room_id ? `${raumById.get(v.room_id)?.name ?? 'Raum'}: ` : '';
-      const wert = Number(v.entschieden_wert ?? v.neu_wert);
       const einheit = v.einheit ?? '';
-      if (vorher.length < 2 || nachher.length < 2) {
-        wirkungUpdates.push({ id: v.id, wirkung: { urteil: 'unklar', grund: 'zu wenige bewertete Tage' } });
-        infos.push({ quelle: 'rueckblick', art: 'info', gewicht: 10, bezug_id: v.id,
-          titel: `${raum}${label} vom ${dm(d)}: zu wenige bewertete Tage – Wirkung nicht messbar.` });
-        continue;
-      }
-      const a = mittel(vorher), b = mittel(nachher), diff = b - a;
-      // 15.11.2026: zusätzlich Heizstrom je Heizgradtag (wetterunabhängig) vorher/nachher.
-      // Spar-Änderungen (neuer Wert kleiner) werden daran gemessen: besser = mind. 5 % weniger kWh je Heizgradtag,
-      // ohne dass die Tagesnote um mehr als 10 fällt (Komfort/Min). Andere Änderungen weiter über die Tagesnote.
-      const kh = (tage: string[]) => {
-        const xs = tage.map((t) => ({ h: heiz.get(t), g: tb.get(t)?.aussen_avg != null ? Math.max(0, 18 - Number(tb.get(t).aussen_avg)) : null }))
-          .filter((x): x is { h: number; g: number } => x.h != null && x.g != null && x.g > 0);
-        const sg = xs.reduce((s, x) => s + x.g, 0);
-        return xs.length >= 2 && sg > 0 ? xs.reduce((s, x) => s + x.h, 0) / sg : null;
-      };
-      let khVor = kh([1, 2, 3].map((i) => addDays(d, -i))), khNach = kh([1, 2, 3].map((i) => addDays(d, i)));
-      const spar = SPAR_WENN_KLEINER.has(v.parameter_key) && v.alt_wert != null && wert < Number(v.alt_wert);
-      // 17.11.2026: Min je Raum → die Nächte dieses Raums vergleichen (Heiz-kWh je Heizgradtag, Min gehalten?)
-      let nachtText = '';
-      if (spar && v.parameter_key === 'wait_min_temp' && v.room_id) {
-        const rn = nachtVon(v.room_id);
-        const vor = rn.filter((x) => String(x.tag) < d && String(x.tag) >= addDays(d, -3));
-        const nach = rn.filter((x) => String(x.tag) >= d && String(x.tag) <= addDays(d, 2));
-        const proHgt = (xs: any[]) => { const m = xs.filter((x) => hgtNacht(x) != null); return m.length >= 2 ? m.reduce((a, x) => a + Number(x.heiz_kwh), 0) / m.reduce((a, x) => a + (hgtNacht(x) as number), 0) : null; };
-        const a2 = proHgt(vor), b2 = proHgt(nach);
-        if (a2 != null && b2 != null && a2 > 0) {
-          khVor = a2; khNach = b2;
-          const gehalten = nach.filter((x) => x.t_morgen != null && Number(x.t_morgen) >= wert - 0.2).length;
-          nachtText = ` Nächte dieses Raums: ${zahl(a2, 2)} → ${zahl(b2, 2)} kWh je Heizgradtag, neues Min zum Nachtende in ${gehalten} von ${nach.length} Nächten gehalten.`;
-        }
-      }
-      let urteil = diff >= 5 ? 'besser' : diff <= -5 ? 'schlechter' : 'gleich';
-      if (spar && khVor != null && khNach != null) {
-        const rel = (khNach - khVor) / khVor;
-        urteil = diff <= -10 ? 'schlechter' : rel <= -0.05 ? 'besser' : rel >= 0.05 ? 'schlechter' : 'gleich';
-      }
-      wirkungUpdates.push({ id: v.id, wirkung: { urteil, note_vorher: Math.round(a), note_nachher: Math.round(b), tage_vorher: vorher.length, tage_nachher: nachher.length,
-        kwh_je_hgt_vorher: khVor != null ? Math.round(khVor * 100) / 100 : null, kwh_je_hgt_nachher: khNach != null ? Math.round(khNach * 100) / 100 : null, spar } });
-      if (urteil === 'schlechter' && v.alt_wert != null) {
-        ruecknahmen.push({
-          quelle: 'rueckblick', art: 'ruecknahme', gewicht: 99, bezug_id: v.id,
-          titel: `Rückblick: ${raum}${label} vom ${dm(d)} zurücknehmen?`,
-          was: `${raum}${label} wieder auf ${mitEinheit(Number(v.alt_wert), einheit)} statt ${mitEinheit(wert, einheit)}.`,
-          warum: spar && khVor != null && khNach != null
-            ? `Am ${dm(d)} hast du ${mitEinheit(Number(v.alt_wert), einheit)} → ${mitEinheit(wert, einheit)} genehmigt, um zu sparen. Danach: ${zahl(khNach, 2)} statt ${zahl(khVor, 2)} kWh je Heizgradtag, Tagesnote ${Math.round(b)} statt ${Math.round(a)}. Gespart wurde nicht genug – oder es wurde zu kalt.${nachtText}`
-            : `Am ${dm(d)} hast du ${mitEinheit(Number(v.alt_wert), einheit)} → ${mitEinheit(wert, einheit)} genehmigt. In den 3 Tagen danach lag die Tagesnote im Schnitt bei ${Math.round(b)}, vorher bei ${Math.round(a)}. Die Änderung hat nicht geholfen.`,
-          wirkung_text: 'Es gilt wieder der alte Wert. Beachte: auch das Wetter verändert die Tagesnote – der Vergleich ist grob.',
-          parameter_key: v.parameter_key, scope: v.scope, room_id: v.room_id, alt_wert: wert, neu_wert: Number(v.alt_wert),
-          min_wert: v.min_wert, max_wert: v.max_wert, einheit, tage_basis: nachher.length,
-          belege: { note_vorher: vorher, note_nachher: nachher },
-        });
-      } else {
-        infos.push({ quelle: 'rueckblick', art: 'info', gewicht: 10, bezug_id: v.id,
-          titel: spar && khVor != null && khNach != null
-            ? (urteil === 'besser'
-              ? `${raum}${label} vom ${dm(d)} hat gespart: ${zahl(khNach, 2)} statt ${zahl(khVor, 2)} kWh je Heizgradtag, Tagesnote ${Math.round(b)} statt ${Math.round(a)}.${nachtText}`
-              : `${raum}${label} vom ${dm(d)}: keine klare Ersparnis (${zahl(khVor, 2)} → ${zahl(khNach, 2)} kWh je Heizgradtag). Bleibt so.${nachtText}`)
-            : urteil === 'besser'
-            ? `${raum}${label} vom ${dm(d)} hat geholfen: Tagesnote danach im Schnitt ${Math.round(b)} statt ${Math.round(a)}.`
-            : `${raum}${label} vom ${dm(d)}: keine klare Wirkung (Tagesnote ${Math.round(a)} → ${Math.round(b)}). Bleibt so.` });
-      }
+      ruecknahmen.push({
+        quelle: 'rueckblick', art: 'ruecknahme', gewicht: 99, bezug_id: v.id,
+        titel: `Rückblick: ${raum}${label} vom ${dm(d)} zurücknehmen?`,
+        was: `${raum}${label} wieder auf ${mitEinheit(Number(v.alt_wert), einheit)} statt ${mitEinheit(wert, einheit)}.`,
+        warum: (spar && w.urteil === 'mehr'
+            ? `Die Änderung sollte sparen. Gemessen 7 Tage danach: ${zahl(Number(w.kwh_tag_nachher), 2)} kWh am Tag statt erwartet ${zahl(Number(w.kwh_tag_erwartet), 2)} kWh `
+              + `(Sonne herausgerechnet), also ${w.aenderung_pct} % mehr – mehr als die Messunsicherheit von ±${w.unsicherheit_pct} %.`
+            : `Nach der Änderung lag ${v.room_id ? 'der Raum an ' + un + ' von ' + w.tage_nachher + ' Tagen' : 'das Haus ' + zahl(un) + ' Raum-Stunden nachts'} unter Min, vorher ${v.room_id ? uv + ' von ' + w.tage_vorher + ' Tagen' : zahl(uv) + ' Raum-Stunden'}.`),
+        wirkung_text: 'Es gilt wieder der alte Wert. Die Wirkung der Rücknahme wird genauso 7 Tage lang gemessen.',
+        parameter_key: v.parameter_key, scope: v.scope, room_id: v.room_id, alt_wert: wert, neu_wert: Number(v.alt_wert),
+        min_wert: v.min_wert, max_wert: v.max_wert, einheit, tage_basis: w.tage_nachher,
+        belege: { wirkung: w },
+      });
     }
 
     // ---- Auswahl und Schreiben -----------------------------------------------------------------------
@@ -466,9 +422,6 @@ Deno.serve(async (req) => {
     const vorschlaege = [...ruecknahmen, ...kandidaten.sort((x, y) => rang(y) - rang(x))].slice(0, MAX_VORSCHLAEGE);
     const infoAuswahl = infos.sort((x, y) => (y.gewicht ?? 0) - (x.gewicht ?? 0)).slice(0, 3);
 
-    for (const w of wirkungUpdates) {
-      await sb.from('ki_vorschlaege').update({ wirkung: w.wirkung, wirkung_at: new Date().toISOString() }).eq('id', w.id);
-    }
     // Infos dieses Tages ersetzen (wiederholter Lauf), Vorschläge nur neu, wenn nicht schon offen
     await sb.from('ki_vorschlaege').delete().eq('tag', gestern).eq('art', 'info');
     const zeilen = [...vorschlaege, ...infoAuswahl].map(({ gewicht: _g, ...v }) => ({ ...v, tag: gestern }));
@@ -521,8 +474,8 @@ Deno.serve(async (req) => {
       zahlen: g ? { art: g.art, pv_kwh: g.pv, einspeisung_kwh: g.einsp, raeume: g.raeume.map((x) => ({ raum: x.raum, min_unter_eco: x.min_unter_eco, t_morgen: x.t_morgen, t_max: x.t_max })) } : null,
     }, { onConflict: 'tag' });
 
-    console.log(`[ki-tagesanalyse] ${gestern}: ${n} Tage, ${vorschlaege.length} Vorschläge, ${infoAuswahl.length} Infos, ${wirkungUpdates.length} Wirkungsberichte`);
-    return json({ ok: true, tag: gestern, tage: n, vorschlaege: vorschlaege.length, infos: infoAuswahl.length, wirkung: wirkungUpdates.length, text });
+    console.log(`[ki-tagesanalyse] ${gestern}: ${n} Tage, ${vorschlaege.length} Vorschläge (davon ${ruecknahmen.length} Rücknahmen), ${infoAuswahl.length} Infos`);
+    return json({ ok: true, tag: gestern, tage: n, vorschlaege: vorschlaege.length, ruecknahmen: ruecknahmen.length, infos: infoAuswahl.length, text });
   } catch (e) {
     console.error('[ki-tagesanalyse] fatal', e);
     try { await sb.rpc('protokoll_add', { p_kind: 'fehler', p_room: null, p_title: 'KI-Tagesanalyse fehlgeschlagen', p_detail: String(e) }); } catch { /* egal */ }
