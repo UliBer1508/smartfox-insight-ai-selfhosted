@@ -49,7 +49,7 @@ function summe(t: Tag[]) {
 
 function Karte({ titel, children, breit = false }: { titel: string; children: React.ReactNode; breit?: boolean }) {
   return (
-    <div className={`rounded-xl border p-4 md:p-5 space-y-2.5 ${breit ? 'md:col-span-2' : ''}`}>
+    <div className={`rounded-xl border p-3.5 md:p-5 space-y-2.5 ${breit ? 'md:col-span-2' : ''}`}>
       <div className="text-sm font-semibold text-muted-foreground">{titel}</div>
       {children}
     </div>
@@ -127,6 +127,17 @@ export function UeberblickView({ onNavigate }: { onNavigate: (tab: 'overview' | 
   const restGrad = rest.reduce((a, r) => a + (proGrad(r) ?? 0), 0);
   const heizEurRaum = (kwh: number) => (raeume?.kwh ? s.heizEur * kwh / raeume.kwh : null);
 
+  type RaumAnzeige = { key: string; name: string; breite: number; farbe: string; werte: string; gebaeude: boolean; hilft: string; ki: string; gedimmt?: boolean };
+  const zeilen: RaumAnzeige[] = [
+    ...oben.map(r => ({ key: r.room_id, name: r.raum, breite: r.kwh / max * 100,
+      farbe: r.gebaeude || r.anteil_pct != null && r.anteil_pct >= 20 ? '#d85a30' : '#f0997b',
+      werte: `${r.anteil_pct ?? 0} % · ${eur(heizEurRaum(r.kwh))}`, gebaeude: r.gebaeude, hilft: hilft(r), ki: kiText(r) })),
+    ...(rest.length > 0 ? [{ key: 'rest', name: `${rest.length} weitere Räume`, gedimmt: true, breite: restKwh / max * 100, farbe: '#b4b2a9',
+      werte: `${z(raeume?.kwh ? restKwh / raeume.kwh * 100 : 0)} % · ${eur(heizEurRaum(restKwh))}`, gebaeude: false,
+      hilft: `zusammen 1 °C weniger ≈ ${eur(restGrad, restGrad < 10 ? 1 : 0)} im Monat`,
+      ki: restAend.length ? `${restAend.length} Änderung${restAend.length === 1 ? '' : 'en'} in 30 Tagen: ${[...new Set(restAend.map(x => wirkungText(x.wirkung).kurz))].join(', ')}` : 'keine Änderung in 30 Tagen' }] : []),
+  ];
+
   // Fazit in einem Satz
   const gebaeude = liste.filter(r => r.gebaeude);
   const gebPct = gebaeude.reduce((a, r) => a + (r.anteil_pct ?? 0), 0);
@@ -150,20 +161,20 @@ export function UeberblickView({ onNavigate }: { onNavigate: (tab: 'overview' | 
               {{ woche: 'Woche', monat: 'Monat', jahr: 'Jahr' }[x]}
             </button>))}
         </div>
-        <div className="flex items-center gap-2 text-sm">
+        <div className="flex items-center gap-2 text-sm w-full sm:w-auto">
           <button type="button" onClick={() => setAnker(verschieben(periode, anker, -1))} aria-label="Zeitraum zurück" className="px-3 py-1.5 rounded-lg border bg-card">◀</button>
-          <span className="font-medium min-w-[10rem] text-center px-3 py-1.5 rounded-lg border bg-card">{b.titel}{bisEff < b.bis && s.tage > 0 ? ` · bis ${dm(plusTage(bisEff, -1))}` : ''}</span>
+          <span className="font-medium flex-1 sm:flex-none sm:min-w-[10rem] text-center px-3 py-1.5 rounded-lg border bg-card">{b.titel}{bisEff < b.bis && s.tage > 0 ? ` · bis ${dm(plusTage(bisEff, -1))}` : ''}</span>
           <button type="button" onClick={vorErlaubt ? () => setAnker(naechster) : undefined} disabled={!vorErlaubt} aria-label="Zeitraum vor" className="px-3 py-1.5 rounded-lg border bg-card disabled:opacity-40">▶</button>
           <span className="text-muted-foreground hidden sm:inline">Vergleich: {NAME[periode]}</span>
         </div>
       </div>
 
-      <p className="text-lg md:text-xl font-semibold leading-snug">{fazit}</p>
+      <p className="text-base md:text-xl font-semibold leading-snug">{fazit}</p>
 
       <div className="grid gap-4 md:grid-cols-2">
         <Karte titel="1 · Was hat der Strom gekostet?" breit>
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-            <span className="text-3xl font-bold tabular-nums">{eur(s.kosten, 2)}</span>
+            <span className="text-2xl md:text-3xl font-bold tabular-nums">{eur(s.kosten, 2)}</span>
             {jeTag != null && <span className={`text-sm tabular-nums ${diffPct == null ? 'text-muted-foreground' : diffPct > 0 ? 'text-destructive' : 'text-success'}`}>
               {eur(jeTag, 2)} am Tag{diffPct != null ? ` · ${diffPct > 0 ? '+' : ''}${z(diffPct)} % zu ${NAME[periode]}` : ''}</span>}
           </div>
@@ -185,21 +196,20 @@ export function UeberblickView({ onNavigate }: { onNavigate: (tab: 'overview' | 
         <Karte titel="2 · Wohin geht der Heizstrom – und was hilft?" breit>
           {liste.length === 0
             ? <div className="text-sm text-muted-foreground">Für diesen Zeitraum gibt es noch keine Raumwerte{raeume?.daten_seit ? ` (gespeichert ab ${dm(raeume.daten_seit)})` : ''}.</div>
-            : <div className="overflow-x-auto">
-              <div className="grid items-center gap-x-3.5 gap-y-2.5 min-w-[900px]" style={{ gridTemplateColumns: '130px minmax(110px, 1fr) 100px 78px minmax(220px, 1.6fr) minmax(220px, 1.6fr)' }}>
-                <span className="text-xs text-muted-foreground">Raum</span><span className="text-xs text-muted-foreground">Anteil Heizstrom</span>
-                <span className="text-xs text-muted-foreground">Anteil · Kosten</span><span />
-                <span className="text-xs text-muted-foreground">Was hilft (Schätzung)</span><span className="text-xs text-muted-foreground">KI: letzte Änderung und gemessene Wirkung</span>
-                {oben.map(r => (
-                  <Zeile key={r.room_id} name={r.raum} breite={r.kwh / max * 100} farbe={r.gebaeude || r.anteil_pct != null && r.anteil_pct >= 20 ? '#d85a30' : '#f0997b'}
-                    werte={`${r.anteil_pct ?? 0} % · ${eur(heizEurRaum(r.kwh))}`} gebaeude={r.gebaeude} hilft={hilft(r)} ki={kiText(r)} />
-                ))}
-                {rest.length > 0 && <Zeile name={`${rest.length} weitere Räume`} gedimmt breite={restKwh / max * 100} farbe="#b4b2a9"
-                  werte={`${z(raeume?.kwh ? restKwh / raeume.kwh * 100 : 0)} % · ${eur(heizEurRaum(restKwh))}`} gebaeude={false}
-                  hilft={`zusammen 1 °C weniger ≈ ${eur(restGrad, restGrad < 10 ? 1 : 0)} im Monat`}
-                  ki={restAend.length ? `${restAend.length} Änderung${restAend.length === 1 ? '' : 'en'} in 30 Tagen: ${[...new Set(restAend.map(x => wirkungText(x.wirkung).kurz))].join(', ')}` : 'keine Änderung in 30 Tagen'} />}
+            : <>
+              {/* Handy (10.12.2026): je Raum ein Block untereinander statt Tabelle zum Wischen */}
+              <div className="md:hidden divide-y">
+                {zeilen.map(r => <RaumBlock key={r.key} {...r} />)}
               </div>
-            </div>}
+              <div className="hidden md:block overflow-x-auto">
+                <div className="grid items-center gap-x-3.5 gap-y-2.5 min-w-[900px]" style={{ gridTemplateColumns: '130px minmax(110px, 1fr) 100px 78px minmax(220px, 1.6fr) minmax(220px, 1.6fr)' }}>
+                  <span className="text-xs text-muted-foreground">Raum</span><span className="text-xs text-muted-foreground">Anteil Heizstrom</span>
+                  <span className="text-xs text-muted-foreground">Anteil · Kosten</span><span />
+                  <span className="text-xs text-muted-foreground">Was hilft (Schätzung)</span><span className="text-xs text-muted-foreground">KI: letzte Änderung und gemessene Wirkung</span>
+                  {zeilen.map(r => <Zeile key={r.key} {...r} />)}
+                </div>
+              </div>
+            </>}
           <div className="text-xs text-muted-foreground leading-relaxed">
             Kosten = Anteil an den Heizkosten. „Gebäude“: verliert je °C mehr als doppelt so viel wie der mittlere Raum (Decke, Dach, Raumhöhe) –
             dort hilft eine Maßnahme am Haus mehr als jede Einstellung. „Was hilft“ rechnet mit dem gemessenen Wärmebedarf je °C und dem Netzpreis dieses Zeitraums.
@@ -260,5 +270,24 @@ function Zeile({ name, breite, farbe, werte, gebaeude, hilft, ki, gedimmt = fals
       <span className="text-[13px] leading-snug">{hilft}</span>
       <span className="text-[13px] leading-snug text-muted-foreground">{ki}</span>
     </>
+  );
+}
+
+function RaumBlock({ name, breite, farbe, werte, gebaeude, hilft, ki, gedimmt = false }: {
+  name: string; breite: number; farbe: string; werte: string; gebaeude: boolean; hilft: string; ki: string; gedimmt?: boolean;
+}) {
+  return (
+    <div className="py-3 first:pt-1 space-y-1.5">
+      <div className="flex items-baseline gap-2">
+        <span className={`text-sm font-medium ${gedimmt ? 'text-muted-foreground' : ''}`}>{name}</span>
+        {gebaeude && <span className="text-[11px] font-semibold rounded-md px-1.5 py-0.5 bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">Gebäude</span>}
+        <span className="ml-auto text-sm tabular-nums whitespace-nowrap text-muted-foreground">{werte}</span>
+      </div>
+      <div className="h-2 rounded-full bg-muted" role="img" aria-label={`${name}: ${werte}`}>
+        <div className="h-2 rounded-full" style={{ width: `${Math.max(2, Math.min(100, breite))}%`, background: farbe }} />
+      </div>
+      <div className="text-[13px] leading-snug"><span className="text-muted-foreground">Hilft: </span>{hilft}</div>
+      <div className="text-[13px] leading-snug text-muted-foreground">KI: {ki}</div>
+    </div>
   );
 }
