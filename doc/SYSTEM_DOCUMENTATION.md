@@ -706,8 +706,8 @@ Trigger `protect_rooms_sensitive_columns`: anon kann NICHT `tuya_device_id` / `l
 
 > **REGEL:** Bei JEDER Änderung hier dokumentieren — Datum, was, warum.
 
-### 2026-12-16 — Überblick im evcc-Stil (nur Darstellung)
-- Auto-Steuerung › Überblick: zwei Ringe (Sonne / Strom), vier Kennzahlen, Balken je Tag bzw. Monat aus `energie_tag`; ersetzt die Karten Kosten und Sonne. Keine Logikänderung. `doc/UEBERBLICK-EVCC-STIL-2026-12-16.md`.
+### 2026-12-16 — Überblick: Heizung auf einen Blick (nur Darstellung)
+- Auto-Steuerung › Überblick wie das Mockup: Ringe Sonne / Heizstrom, vier Kennzahlen, Verlauf Gesamt / Je Raum, Zeitraum Tag bis Jahr; Heizstrom-Herkunft je Stunde aus `energie_stunde` wie „Heizung jetzt“ (SQL 59). Keine Logikänderung. Befund: zwei Heizstrom-Zahlen (`energie_stunde` vs. `tages_bewertung`) weichen 5–10 % ab – offen. `doc/UEBERBLICK-HEIZUNG-2026-12-16.md`.
 
 ### 2026-12-04 — Haiku v3: alle einstellbaren Werte, Regel-Ideen, Wochenvergleich
 - Uli: „Du hattest die Aufgabe, mit Haiku eine KI mit Intelligenz einzubauen, die unsere Planung verbessern soll.“ Haiku v2 durfte nur 3 Werte vorschlagen (Vorgabe von Claude im Konzept 26.11.) → 7 Läufe, 0 Vorschläge, 13 Hinweise, meist Wiederholungen.

@@ -144,7 +144,7 @@ export function AutoSteuerung({ rooms, onNavigate }: { rooms: Room[]; onNavigate
   return (
     <div className="space-y-6">
       {/* 10.12.2026: zuerst der Überblick (vier Fragen), alles Bisherige unverändert darunter – neu zugeklappt (neue ids, damit der alte Zustand „offen“ nicht greift) */}
-      <Klappabschnitt id="auto-ueberblick" n={1} titel="Überblick" frage="Was hat der Strom gekostet, wohin geht er, wird die Sonne genutzt – und was ist zu entscheiden?"><UeberblickView onNavigate={onNavigate} /></Klappabschnitt>
+      <Klappabschnitt id="auto-ueberblick" n={1} titel="Überblick" frage="Wohin ging die Sonne, woher kam der Heizstrom und was hat er gekostet?"><UeberblickView onNavigate={onNavigate} /></Klappabschnitt>
       <div className="text-xs text-muted-foreground pt-2">Details – wie bisher, zugeklappt</div>
       <Klappabschnitt id="auto-wo-stehen-wir-2" n={2} standardZu titel="Wo stehen wir?" frage="Was kostet der Strom, was spart die PV – wohin wollen wir und was sollten wir ändern?"><OptimierungView onNavigate={onNavigate} /></Klappabschnitt>
       <Klappabschnitt id="auto-verlauf-2" n={3} standardZu titel="Verlauf und Wirkung" frage="Wird es besser – Netz, Haus, Batterie, Kosten – und was haben die KI-Vorschläge bewirkt?"><VerlaufView /></Klappabschnitt>
