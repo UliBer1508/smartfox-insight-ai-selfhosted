@@ -1,5 +1,7 @@
 # Überblick in der Auto-Steuerung (10.12.2026)
 
+> **16.12.2026:** Fragen 1 und 3 durch die Energie-Karte im evcc-Stil ersetzt – `doc/UEBERBLICK-EVCC-STIL-2026-12-16.md`.
+
 Anlass: „Es ist alles so unübersichtlich wie vorher.“ Mockup freigegeben („passt“).
 
 ## Was sich ändert – nur Darstellung
