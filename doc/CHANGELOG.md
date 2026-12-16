@@ -7,11 +7,11 @@ und das Projekt verwendet [Semantic Versioning](https://semver.org/lang/de/).
 
 ## [Unreleased]
 
-### Darstellung (`doc/UEBERBLICK-EVCC-STIL-2026-12-16.md`)
-- Auto-Steuerung › Überblick wie evcc: zwei Ringe (Wohin ging die Sonne? / Woher kam der Strom?), vier Kennzahlen
-  (Sonnenanteil, Gespart, Netzkosten, Zu entscheiden), Balken je Tag bzw. Monat (Sonne ↑, Verbrauch ↓).
-  Ersetzt die Karten „Was hat der Strom gekostet?“ und „Nutzt die Steuerung die Sonne?“; Räume und Zu entscheiden
-  unverändert. Nur Anzeige aus `energie_tag`, keine Änderung an Steuerung, KI oder Daten.
+### Darstellung (`doc/UEBERBLICK-HEIZUNG-2026-12-16.md`)
+- Auto-Steuerung › Überblick: Heizung auf einen Blick (Aufbau nach evcc): Ringe „Wohin ging die Sonne?“ und
+  „Woher kam der Heizstrom?“ (gemessen, `tages_bewertung` wie „Wo stehen wir?“), Kennzahlen Sonnenanteil Heizung,
+  Gespart durch PV, Heizkosten Netz, Zu entscheiden; Balken je Tag bzw. Monat (Sonne ↑, Heizstrom ↓).
+  Ersetzt die Karten „Was hat der Strom gekostet?“ und „Nutzt die Steuerung die Sonne?“. Nur Anzeige.
 
 ### Fix (`doc/FIX-DISK-IO-2026-12-01.md`, SQL 63, Sammler v3.2)
 - Supabase-Warnung „Disk IO Budget“: unnötige Schreibvorgänge abgestellt. Trigger verwirft unveränderte

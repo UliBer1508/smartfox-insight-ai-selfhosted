@@ -6,10 +6,11 @@
 //   3 Nutzt die Steuerung die Sonne?        energie_tag (PV, Einspeisung, Batterie voll an Sonnentagen)
 //   4 Zu entscheiden                        useKiVorschlaege (dieselben Karten wie in „Wo stehen wir?“)
 // Nur Anzeige – nichts an Steuerung, KI oder Messung geändert. doc/UEBERBLICK-AUTO-STEUERUNG-2026-12-10.md
-// 16.12.2026 – Darstellung wie evcc (Uli: „evcc hat sehr schöne einfache Darstellungen“): Fragen 1 und 3 sind jetzt
-// eine Energie-Karte mit zwei Ringen (Wohin ging die Sonne? / Woher kam der Strom?), vier Kennzahlen und Balken je
-// Tag bzw. Monat (Erzeugung nach oben, Verbrauch nach unten). Gleiche Quelle energie_tag, keine neuen Daten.
-// Fragen 2 und 4 unverändert. doc/UEBERBLICK-EVCC-STIL-2026-12-16.md
+// 16.12.2026 – Heizung auf einen Blick (Aufbau nach evcc, Inhalt Heizung; Uli: „wir sind hier nicht in evcc,
+// sondern Heizung Venediger“): Fragen 1 und 3 sind jetzt eine Karte mit zwei Ringen (Wohin ging die Sonne? /
+// Woher kam der Heizstrom?), vier Kennzahlen zur Heizung und Balken je Tag bzw. Monat (Sonne ↑, Heizstrom ↓).
+// Heizstrom nach Quelle GEMESSEN wie in „Wo stehen wir?“ (SQL 50): tages_bewertung.heiz_pv/batt/netz_kwh.
+// Fragen 2 und 4 unverändert. doc/UEBERBLICK-HEIZUNG-2026-12-16.md
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
@@ -24,7 +25,10 @@ const db = supabase as any; // energie_tag, raum_verlauf, ki_vorschlaege nicht i
 type Periode = 'woche' | 'monat' | 'jahr';
 type Tag = { tag: string; netz_kosten_eur: number | null; netz_kwh: number | null; verbrauch_kwh: number | null; heizung_kwh: number | null;
   rest_kwh: number | null; haus_kwh: number | null; pv_kwh: number | null; einspeisung_kwh: number | null; soc_max: number | null; stunden: number;
-  batt_laden_kwh: number | null; batt_entladen_kwh: number | null; bezug_ct: number | null };
+  batt_laden_kwh: number | null; batt_entladen_kwh: number | null; bezug_ct: number | null;
+  // aus tages_bewertung (bewertet täglich 09:55; fehlt für Tage ohne Bewertung)
+  hz?: { heiz: number; pv: number; batt: number; netz: number } | null };
+type Bewertung = { tag: string; heizung_kwh: number | null; heiz_pv_kwh: number | null; heiz_batt_kwh: number | null; heiz_netz_kwh: number | null };
 type Aenderung = { id: string; room_id: string | null; titel: string; alt_wert: number | null; entschieden_wert: number | null; neu_wert: number | null;
   einheit: string | null; entschieden_at: string; wirkung: Wirkung2 | null };
 
@@ -53,24 +57,30 @@ function summe(t: Tag[]) {
   };
 }
 
-// Energieflüsse wie evcc (16.12.2026). Alles gemessen (energie_tag), nichts geschätzt:
-//   Sonne:   direkt im Haus = PV − Einspeisung − Batterie laden · Batterie laden · Einspeisung
-//   Strom:   Sonne direkt = Verbrauch − Netz − Batterie entladen · Batterie entladen · Netz
-// Rest < 0 (Rundung, Batterie-Verluste) wird auf 0 gesetzt.
+// Flüsse (16.12.2026), alles gemessen, nichts geschätzt:
+//   Sonne (energie_tag):   in die Heizung = heiz_pv · Batterie geladen · übrige Verbraucher = PV − Einspeisung
+//                          − Batterie laden − heiz_pv (Warmwasser, Auto, Sauna, Haus) · Einspeisung
+//   Heizstrom (tages_bewertung, SQL 50): Sonne · Batterie · Netz – je Stunde aus Thermostat „heizt“ × Raumleistung
+// Tage ohne Bewertung (heute, gestern vor 09:55) zählen beim Heizstrom nicht mit (hzTage).
 function fluss(t: Tag[]) {
   const s = (k: keyof Tag) => t.reduce((a, d) => a + n0(d[k] as number | null), 0);
-  const pv = s('pv_kwh'), einsp = s('einspeisung_kwh'), laden = s('batt_laden_kwh'), entl = s('batt_entladen_kwh');
-  const verbr = s('verbrauch_kwh'), netz = s('netz_kwh');
-  const pvDirekt = Math.max(0, pv - einsp - laden);
-  const verbrSonne = Math.max(0, verbr - netz - entl);
+  const h = (k: 'heiz' | 'pv' | 'batt' | 'netz') => t.reduce((a, d) => a + n0(d.hz?.[k]), 0);
+  const pv = s('pv_kwh'), einsp = s('einspeisung_kwh'), laden = s('batt_laden_kwh');
+  const heizPv = h('pv'), heizBatt = h('batt'), heizNetz = h('netz');
+  const pvUebrig = Math.max(0, pv - einsp - laden - heizPv);
   const kwhPreis = t.filter(d => d.bezug_ct != null);
   const bezugCt = kwhPreis.length ? kwhPreis.reduce((a, d) => a + n0(d.bezug_ct), 0) / kwhPreis.length : null;
-  return { laden, entl, pvDirekt, verbrSonne, bezugCt };
+  const hzTage = t.filter(d => d.hz).length;
+  // Heizkosten aus dem Netz: Heizstrom-Netz × Bezugspreis des Tages
+  const heizNetzEur = t.reduce((a, d) => a + n0(d.hz?.netz) * n0(d.bezug_ct) / 100, 0);
+  const heizSonneEur = t.reduce((a, d) => a + (n0(d.hz?.pv) + n0(d.hz?.batt)) * n0(d.bezug_ct) / 100, 0);
+  return { laden, heizPv, heizBatt, heizNetz, heiz: heizPv + heizBatt + heizNetz, pvUebrig, bezugCt, hzTage, heizNetzEur, heizSonneEur };
 }
 
 const FARBE = {
   sonne: 'hsl(var(--success))',
   batterie: 'hsl(var(--primary))',
+  uebrig: 'hsl(var(--energy-neutral))',
   einspeisung: 'hsl(var(--accent))',
   netz: 'hsl(var(--energy-import))',
 };
@@ -147,32 +157,32 @@ function Balken({ tage, periode }: { tage: Tag[]; periode: Periode }) {
     return [...m.entries()].map(([k, t]) => {
       const f = fluss(t);
       const pv = t.reduce((a, d) => a + n0(d.pv_kwh), 0), einsp = t.reduce((a, d) => a + n0(d.einspeisung_kwh), 0);
-      const netz = t.reduce((a, d) => a + n0(d.netz_kwh), 0);
       const label = periode === 'jahr' ? MON[Number(k.slice(5, 7)) - 1] : periode === 'woche'
         ? new Date(`${k}T12:00:00Z`).toLocaleDateString('de-DE', { weekday: 'short', timeZone: 'UTC' }) : String(Number(k.slice(8, 10)));
-      return { k, label, oben: [f.pvDirekt, f.laden, einsp], unten: [f.verbrSonne, f.entl, netz], pv };
+      return { k, label, oben: [f.heizPv, f.laden, f.pvUebrig, einsp], unten: [f.heizPv, f.heizBatt, f.heizNetz], pv, ohne: f.hzTage === 0 };
     });
   }, [tage, periode]);
   if (gruppen.length === 0) return null;
   const maxO = Math.max(0.1, ...gruppen.map(g => g.oben.reduce((a, b) => a + b, 0)));
   const maxU = Math.max(0.1, ...gruppen.map(g => g.unten.reduce((a, b) => a + b, 0)));
   const H = 200, hO = Math.max(30, H * maxO / (maxO + maxU)), hU = H - hO;   // Nulllinie nach Verhältnis wie evcc
-  const fO = [FARBE.sonne, FARBE.batterie, FARBE.einspeisung], fU = [FARBE.sonne, FARBE.batterie, FARBE.netz];
+  const fO = [FARBE.sonne, FARBE.batterie, FARBE.uebrig, FARBE.einspeisung], fU = [FARBE.sonne, FARBE.batterie, FARBE.netz];
   const jedes = gruppen.length > 16 ? 5 : 1;
   return (
     <div className="space-y-2">
       <div className="flex gap-2">
         <div className="w-14 shrink-0 flex flex-col text-[11px] text-muted-foreground text-right">
           <div style={{ height: hO }} className="flex flex-col justify-between"><span>{z(maxO)} kWh</span><span>Sonne ↑</span></div>
-          <div style={{ height: hU }} className="flex flex-col justify-between pt-1"><span>Verbrauch ↓</span><span>{z(maxU)} kWh</span></div>
+          <div style={{ height: hU }} className="flex flex-col justify-between pt-1"><span>Heizstrom ↓</span><span>{z(maxU)} kWh</span></div>
         </div>
         <div className="flex-1 min-w-0 flex gap-[3px]" role="img"
-          aria-label={`Sonne und Verbrauch je ${periode === 'jahr' ? 'Monat' : 'Tag'}`}>
+          aria-label={`Sonne und Heizstrom je ${periode === 'jahr' ? 'Monat' : 'Tag'}`}>
           {gruppen.map((g, i) => (
             <div key={g.k} className="flex-1 min-w-0 flex flex-col"
-              title={`${g.label}: Sonne ${z(g.pv, 1)} kWh · Verbrauch ${z(g.unten.reduce((a, b) => a + b, 0), 1)} kWh, davon Netz ${z(g.unten[2], 1)} kWh`}>
+              title={g.ohne ? `${g.label}: Sonne ${z(g.pv, 1)} kWh · Heizstrom noch nicht bewertet (täglich 09:55)`
+                : `${g.label}: Sonne ${z(g.pv, 1)} kWh · Heizstrom ${z(g.unten.reduce((a, b) => a + b, 0), 1)} kWh, davon Netz ${z(g.unten[2], 1)} kWh`}>
               <div style={{ height: hO }} className="flex flex-col-reverse">
-                {g.oben.map((v, j) => <div key={j} style={{ height: v / maxO * hO, background: fO[j] }} className={j === 2 ? 'rounded-t-sm' : ''} />)}
+                {g.oben.map((v, j) => <div key={j} style={{ height: v / maxO * hO, background: fO[j] }} />)}
               </div>
               <div className="h-px bg-border" />
               <div style={{ height: hU }} className="flex flex-col">
@@ -184,12 +194,21 @@ function Balken({ tage, periode }: { tage: Tag[]; periode: Periode }) {
         </div>
       </div>
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground pl-16">
-        {[['Sonne', FARBE.sonne], ['Batterie', FARBE.batterie], ['Einspeisung', FARBE.einspeisung], ['Netz', FARBE.netz]].map(([t, f]) => (
+        {[['Sonne', FARBE.sonne], ['Batterie', FARBE.batterie], ['Warmwasser, Auto, Haus', FARBE.uebrig], ['Einspeisung', FARBE.einspeisung], ['Netz', FARBE.netz]].map(([t, f]) => (
           <span key={t} className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm" style={{ background: f }} />{t}</span>
         ))}
       </div>
     </div>
   );
+}
+
+function mitHeizung(tage: Tag[], bew: Bewertung[]): Tag[] {
+  const m = new Map(bew.map(x => [x.tag, x]));
+  return tage.map(d => {
+    const x = m.get(d.tag);
+    return { ...d, hz: x && x.heiz_netz_kwh != null
+      ? { heiz: n0(x.heizung_kwh), pv: n0(x.heiz_pv_kwh), batt: n0(x.heiz_batt_kwh), netz: n0(x.heiz_netz_kwh) } : null };
+  });
 }
 
 function Karte({ titel, children, breit = false }: { titel: string; children: React.ReactNode; breit?: boolean }) {
@@ -221,7 +240,8 @@ export function UeberblickView({ onNavigate }: { onNavigate: (tab: 'overview' | 
 
   const laden = useCallback(async () => {
     const sel = 'tag, netz_kosten_eur, netz_kwh, verbrauch_kwh, heizung_kwh, rest_kwh, haus_kwh, pv_kwh, einspeisung_kwh, soc_max, stunden, batt_laden_kwh, batt_entladen_kwh, bezug_ct';
-    const [t, v, r, a, zh] = await Promise.all([
+    const tbSel = 'tag, heizung_kwh, heiz_pv_kwh, heiz_batt_kwh, heiz_netz_kwh';
+    const [t, v, r, a, zh, tb, tbv] = await Promise.all([
       db.from('energie_tag').select(sel).gte('tag', b.von).lt('tag', bisEff).order('tag'),
       db.from('energie_tag').select(sel).gte('tag', vb.von).lt('tag', vb.bis).order('tag'),
       db.rpc('raum_verlauf', { p_von: b.von, p_bis: bisEff }),
@@ -231,10 +251,13 @@ export function UeberblickView({ onNavigate }: { onNavigate: (tab: 'overview' | 
       // 10.12.2026: was Haiku von den Regel-Vorschlägen zurückgehalten hat (doc/FIX-KI-PRUEFT-REGELN-2026-12-10.md)
       db.from('ki_vorschlaege').select('titel, notiz').eq('status', 'zurueckgehalten')
         .gte('entschieden_at', new Date(Date.now() - 7 * 86400000).toISOString()).order('entschieden_at', { ascending: false }).limit(20),
+      db.from('tages_bewertung').select(tbSel).gte('tag', b.von).lt('tag', bisEff),
+      db.from('tages_bewertung').select(tbSel).gte('tag', vb.von).lt('tag', vb.bis),
     ]);
     if (t.error) { setFehler(t.error.message); return; }
     setFehler(null);
-    setTage(t.data ?? []); setVglTage(v.data ?? []);
+    setTage(mitHeizung(t.data ?? [], tb.error ? [] : tb.data ?? []));
+    setVglTage(mitHeizung(v.data ?? [], tbv.error ? [] : tbv.data ?? []));
     setRaeume(r.error ? null : (r.data ?? null)); setAend(a.data ?? []); setZurueck(zh.error ? [] : (zh.data ?? []));
   }, [b.von, bisEff, vb.von, vb.bis]);
   useEffect(() => {
@@ -245,8 +268,9 @@ export function UeberblickView({ onNavigate }: { onNavigate: (tab: 'overview' | 
 
   const s = useMemo(() => summe(tage), [tage]);
   const sv = useMemo(() => summe(vglTage), [vglTage]);
-  const jeTag = s.tage > 0 ? s.kosten / s.tage : null;
-  const vglJeTag = sv.tage > 0 ? sv.kosten / sv.tage : null;
+  // Heizkosten (Netz) je bewertetem Tag gegen Vorperiode
+  const jeTag = s.hzTage > 0 ? s.heizNetzEur / s.hzTage : null;
+  const vglJeTag = sv.hzTage > 0 ? sv.heizNetzEur / sv.hzTage : null;
   const diffPct = jeTag != null && vglJeTag ? (jeTag / vglJeTag - 1) * 100 : null;
   const pvPct = s.pv > 0 ? (s.pv - s.einsp) / s.pv * 100 : null;
   const preis = s.netz > 0 ? s.kosten / s.netz : 0.3;                    // € je kWh Netz im Zeitraum
@@ -274,7 +298,9 @@ export function UeberblickView({ onNavigate }: { onNavigate: (tab: 'overview' | 
   const restIds = new Set(rest.map(r => r.room_id));
   const restAend = aend.filter(x => x.room_id && restIds.has(x.room_id) && Date.parse(x.entschieden_at) > Date.now() - 30 * 86400000);
   const restGrad = rest.reduce((a, r) => a + (proGrad(r) ?? 0), 0);
-  const heizEurRaum = (kwh: number) => (raeume?.kwh ? s.heizEur * kwh / raeume.kwh : null);
+  // 16.12.2026: Heizkosten gemessen (Heizstrom aus dem Netz × Preis); ohne Bewertung wie bisher nach Verbrauchsanteil
+  const heizEurBasis = s.hzTage > 0 ? s.heizNetzEur : s.heizEur;
+  const heizEurRaum = (kwh: number) => (raeume?.kwh ? heizEurBasis * kwh / raeume.kwh : null);
 
   type RaumAnzeige = { key: string; name: string; breite: number; farbe: string; werte: string; gebaeude: boolean; hilft: string; ki: string; gedimmt?: boolean };
   const zeilen: RaumAnzeige[] = [
@@ -291,7 +317,9 @@ export function UeberblickView({ onNavigate }: { onNavigate: (tab: 'overview' | 
   const gebaeude = liste.filter(r => r.gebaeude);
   const gebPct = gebaeude.reduce((a, r) => a + (r.anteil_pct ?? 0), 0);
   const fazit = s.tage === 0 ? 'Für diesen Zeitraum gibt es noch keine Daten.'
-    : [`Netzstrom ${eur(s.kosten)}${periode !== 'jahr' && bisEff < b.bis ? ' bisher' : ''}, davon ${z(s.heizPct)} % Heizung.`,
+    : [s.hzTage > 0
+        ? `Heizstrom ${z(s.heiz)} kWh${periode !== 'jahr' && bisEff < b.bis ? ' bisher' : ''}, davon ${z(s.heiz > 0 ? s.heizNetz / s.heiz * 100 : 0)} % aus dem Netz – ${eur(s.heizNetzEur)} Netzkosten für die Heizung.`
+        : `Netzstrom ${eur(s.kosten)}${periode !== 'jahr' && bisEff < b.bis ? ' bisher' : ''}, davon ${z(s.heizPct)} % Heizung.`,
        gebaeude.length ? `${gebaeude.length === 1 ? gebaeude[0].raum + ' braucht' : gebaeude.map(r => r.raum).join(' und ') + ' brauchen'} ${z(gebPct)} % des Heizstroms – das liegt am Gebäude.` : '',
        pvPct != null && s.pv >= 1 ? `Die Sonne wird zu ${z(pvPct)} % genutzt.` : ''].filter(Boolean).join(' ');
 
@@ -321,45 +349,50 @@ export function UeberblickView({ onNavigate }: { onNavigate: (tab: 'overview' | 
       <p className="text-base md:text-xl font-semibold leading-snug">{fazit}</p>
 
       <div className="grid gap-4 md:grid-cols-2">
-        <Karte titel="1 · Energie: Sonne, Verbrauch und Kosten" breit>
+        <Karte titel="1 · Heizung: Sonne, Heizstrom und Kosten" breit>
           {s.tage === 0 ? <div className="text-sm text-muted-foreground">Für diesen Zeitraum gibt es noch keine Daten.</div> : <>
             <div className="grid gap-6 lg:grid-cols-[1fr_1fr_1.15fr]">
               <RingBlock titel="Wohin ging die Sonne?" mitte={s.pv} teile={[
-                { label: 'Direkt im Haus', kwh: s.pvDirekt, farbe: FARBE.sonne },
+                { label: 'Heizung', kwh: s.heizPv, farbe: FARBE.sonne },
                 { label: 'Batterie geladen', kwh: s.laden, farbe: FARBE.batterie },
+                { label: 'Warmwasser, Auto, Haus', kwh: s.pvUebrig, farbe: FARBE.uebrig },
                 { label: 'Einspeisung', kwh: s.einsp, farbe: FARBE.einspeisung }]}
                 unten={s.sonnentage > 0 ? <div className="text-xs text-muted-foreground">Batterie an {s.batterieVoll} von {s.sonnentage} Sonnentagen voll.</div> : undefined} />
-              <RingBlock titel="Woher kam der Strom?" mitte={s.verbr} teile={[
-                { label: 'Sonne', kwh: s.verbrSonne, farbe: FARBE.sonne },
-                { label: 'Batterie', kwh: s.entl, farbe: FARBE.batterie },
-                { label: 'Netz', kwh: s.netz, farbe: FARBE.netz }]}
-                unten={<div className="text-xs text-muted-foreground">Davon Heizung {z(s.heizPct)} %.</div>} />
+              {s.hzTage > 0
+                ? <RingBlock titel="Woher kam der Heizstrom?" mitte={s.heiz} teile={[
+                    { label: 'Sonne', kwh: s.heizPv, farbe: FARBE.sonne },
+                    { label: 'Batterie', kwh: s.heizBatt, farbe: FARBE.batterie },
+                    { label: 'Netz', kwh: s.heizNetz, farbe: FARBE.netz }]}
+                    unten={s.hzTage < tage.length ? <div className="text-xs text-muted-foreground">
+                      {tage.length - s.hzTage} Tag{tage.length - s.hzTage === 1 ? '' : 'e'} noch nicht bewertet (täglich 09:55).</div> : undefined} />
+                : <div className="text-sm text-muted-foreground">Heizstrom für diesen Zeitraum noch nicht bewertet (täglich 09:55, Daten ab 26.10.2026).</div>}
               <div className="grid grid-cols-2 gap-x-6 gap-y-5 content-start">
-                <Kennzahl titel="Sonnenanteil" farbe="text-success" wert={`${z(s.verbr > 0 ? (s.verbr - s.netz) / s.verbr * 100 : 0)} %`}>
-                  {z(s.netz)} kWh aus dem Netz</Kennzahl>
-                <Kennzahl titel="Gespart" farbe="text-success" wert={eur(s.bezugCt != null ? (s.verbr - s.netz) * s.bezugCt / 100 : null, 2)}>
-                  {s.bezugCt != null && s.verbr > 0 ? `${z(s.kosten / s.verbr * 100, 1)} statt ${z(s.bezugCt, 1)} ct/kWh` : ''}</Kennzahl>
-                <Kennzahl titel="Netzkosten" wert={eur(s.kosten, 2)}>
+                <Kennzahl titel="Sonnenanteil Heizung" farbe="text-success" wert={`${z(s.heiz > 0 ? (s.heizPv + s.heizBatt) / s.heiz * 100 : 0)} %`}>
+                  {z(s.heizNetz)} kWh aus dem Netz</Kennzahl>
+                <Kennzahl titel="Gespart durch PV" farbe="text-success" wert={eur(s.heizSonneEur, 2)}>
+                  {z(s.heizPv + s.heizBatt)} kWh aus Sonne und Batterie</Kennzahl>
+                <Kennzahl titel="Heizkosten Netz" wert={eur(s.heizNetzEur, 2)}>
                   {jeTag != null && <span className={diffPct == null ? '' : diffPct > 0 ? 'text-destructive' : 'text-success'}>
                     {eur(jeTag, 2)} am Tag{diffPct != null ? ` · ${diffPct > 0 ? '+' : ''}${z(diffPct)} % zu ${NAME[periode]}` : ''}</span>}</Kennzahl>
                 <Kennzahl titel="Zu entscheiden" wert={ki.loading ? '…' : String(offen.length)} farbe={offen.length > 0 ? 'text-accent' : undefined}>
                   {offen.length > 0 ? 'KI-Vorschläge, siehe unten' : 'nichts offen'}</Kennzahl>
               </div>
             </div>
-            {s.kosten > 0 && <div className="space-y-1.5">
-              <div className="flex h-2.5 rounded-full overflow-hidden" role="img"
-                aria-label={`Netzkosten: Heizung ${eur(s.heizEur)}, Warmwasser und Auto ${eur(s.restEur)}, Haus ${eur(s.hausEur)}`}>
-                <div style={{ width: `${s.heizEur / s.kosten * 100}%`, background: '#d85a30' }} />
-                <div style={{ width: `${s.restEur / s.kosten * 100}%`, background: '#378add' }} />
-                <div style={{ width: `${s.hausEur / s.kosten * 100}%`, background: '#b4b2a9' }} />
-              </div>
-              <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                <span className="font-medium">Netzkosten nach Verbrauch:</span>
-                <span><span className="inline-block w-2.5 h-2.5 rounded-sm mr-1.5" style={{ background: '#d85a30' }} />Heizung {eur(s.heizEur)}</span>
-                <span><span className="inline-block w-2.5 h-2.5 rounded-sm mr-1.5" style={{ background: '#378add' }} />Warmwasser und Auto {eur(s.restEur)}</span>
-                <span><span className="inline-block w-2.5 h-2.5 rounded-sm mr-1.5" style={{ background: '#b4b2a9' }} />Haus {eur(s.hausEur)}</span>
-              </div>
-            </div>}
+            {s.kosten > 0 && s.hzTage > 0 && (() => {
+              const heizEur = Math.min(s.kosten, s.heizNetzEur), restEur = Math.max(0, s.kosten - heizEur);
+              return <div className="space-y-1.5">
+                <div className="flex h-2.5 rounded-full overflow-hidden" role="img"
+                  aria-label={`Netzkosten ${eur(s.kosten)}: Heizung ${eur(heizEur)}, Warmwasser, Auto, Sauna und Haus ${eur(restEur)}`}>
+                  <div style={{ width: `${heizEur / s.kosten * 100}%`, background: FARBE.netz }} />
+                  <div style={{ width: `${restEur / s.kosten * 100}%`, background: FARBE.uebrig }} />
+                </div>
+                <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                  <span className="font-medium">Netzkosten gesamt {eur(s.kosten)}:</span>
+                  <span><span className="inline-block w-2.5 h-2.5 rounded-sm mr-1.5" style={{ background: FARBE.netz }} />Heizung {eur(heizEur)}</span>
+                  <span><span className="inline-block w-2.5 h-2.5 rounded-sm mr-1.5" style={{ background: FARBE.uebrig }} />Warmwasser, Auto, Sauna, Haus {eur(restEur)}</span>
+                </div>
+              </div>;
+            })()}
             <Balken tage={tage} periode={periode} />
           </>}
         </Karte>
