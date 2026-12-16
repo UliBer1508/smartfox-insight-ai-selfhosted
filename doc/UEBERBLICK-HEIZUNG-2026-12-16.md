@@ -2,69 +2,65 @@
 
 Anlass: Uli: „evcc hat sehr schöne einfache Darstellungen, warum sind unsere so kompliziert?“ –
 Vorlage für den **Aufbau**: evcc-Seite „Energie“ (zwei Ringe, vier Kennzahlen, Balken).
-Uli dazu: „Wir sind hier nicht in evcc, sondern Heizung Venediger“ → der **Inhalt** ist die Heizung, nicht das ganze Haus.
-Entscheidung Uli (16.12.2026): **den „Überblick“ in der Auto-Steuerung ersetzen.**
+Uli: „Wir sind hier nicht in evcc, sondern Heizung Venediger“ → Inhalt ist die **Heizung**, nicht das ganze Haus.
+Mockup: Design-Canvas „Heizung Venediger – Energie-Übersicht im evcc-Stil“.
+Entscheidung Uli (16.12.2026): **den „Überblick“ in der Auto-Steuerung ersetzen**, umgesetzt wie das Mockup –
+ohne die Teile, die es schon gibt (Uli: „machen wir hier wieder was doppelt“):
 
-## Was sich ändert – nur Darstellung
-
-`src/components/ki/UeberblickView.tsx` (Auto-Steuerung › 1 Überblick):
-
-| vorher (10.12.2026) | jetzt |
+| Mockup | umgesetzt |
 |---|---|
-| 1 Was hat der Strom gekostet? (Betrag + Kostenbalken nach Verbrauchsanteil) | **1 Heizung**: Ring „Wohin ging die Sonne?“, Ring „Woher kam der Heizstrom?“, vier Kennzahlen zur Heizung, Netzkosten Heizung/Rest, Balken je Tag/Monat |
-| 2 Wohin geht der Heizstrom – was hilft? | unverändert (jetzt 2); Kosten je Raum jetzt aus den gemessenen Heizkosten (vorher Verbrauchsanteil) |
-| 3 Nutzt die Steuerung die Sonne? | im Ring „Wohin ging die Sonne?“, Satz „Batterie an x von y Sonnentagen voll“ darunter |
-| 4 Zu entscheiden | unverändert (jetzt 3, volle Breite) |
+| Zeitraum Tag / Woche / Monat / Jahr, Datum mit « » | ja (neu: **Tag**, startet mit heute) |
+| Ring „Wohin ging die Sonne?“ (Heizung, Batterie, Auto + Warmwasser, Einspeisung) | ja |
+| Ring „Woher kam der Heizstrom?“ (Sonne, Batterie, Netz) | ja |
+| Kennzahlen Sonnenanteil, Gespart durch PV, Netzkosten Heizung, Zu entscheiden | ja (Zu entscheiden mit Link zu KI) |
+| Verlauf mit Schalter Gesamt / Je Raum | ja – Gesamt = Balken (PV ↑, Heizung ↓), Je Raum = die bisherige Raumliste (Anteil, Kosten, was hilft, KI-Wirkung) |
+| Räume jetzt | **nein** – steht in der Übersicht (Raumkarten, „Heizung jetzt“) |
+| Steuerung (Modus) | **nein** – bleibt in „4 Steuerung“; der Überblick nennt nur den laufenden Modus (Entscheidung Uli) |
+| Details | sind die zugeklappten Abschnitte 2–5 der Auto-Steuerung (unverändert) |
 
-Zeitraum Woche / Monat / Jahr und Vergleich mit der Vorperiode bleiben. Der Fazit-Satz nennt jetzt Heizstrom,
-Netzanteil und Netzkosten der Heizung.
+Weggefallen gegenüber 10.12.: Fazit-Satz (nicht im Mockup), Karte „Zu entscheiden“ mit Genehmigen-Knöpfen
+(steht in KI › Zu entscheiden und in „Wo stehen wir?“).
 
-### Rechnung – alles gemessen, nichts geschätzt
+## Rechnung – alles gemessen
 
-Heizstrom nach Quelle wie in „Wo stehen wir?“ seit 22.11.2026 (SQL 50, Uli: „Da wir von den Thermostaten
-Heizzeit und Heizstrom wissen …“): `tages_bewertung.heiz_pv_kwh / heiz_batt_kwh / heiz_netz_kwh`
-(Thermostat „heizt“ × Raumleistung, je Stunde auf Sonne/Batterie/Netz verteilt, bewertet täglich 09:55).
+Quelle `energie_stunde` (SQL 35, je Stunde, seit 13.10.2026). Heizstrom-Herkunft je Stunde **anteilig wie
+„Heizung jetzt“ (SQL 59 `heizstrom_herkunft`) und Heizung München**:
 
-| Anzeige | Formel |
+| Anzeige | Formel je Stunde, dann summiert |
 |---|---|
-| Sonne → Heizung | `heiz_pv_kwh` |
-| Sonne → Batterie geladen | `energie_tag.batt_laden_kwh` |
-| Sonne → Warmwasser, Auto, Haus | PV − Einspeisung − Batterie laden − `heiz_pv_kwh` |
-| Sonne → Einspeisung | `energie_tag.einspeisung_kwh` |
-| Heizstrom aus Sonne / Batterie / Netz | `heiz_pv_kwh` / `heiz_batt_kwh` / `heiz_netz_kwh` |
-| Sonnenanteil Heizung | (Sonne + Batterie) / Heizstrom |
-| Gespart durch PV | (Sonne + Batterie) × `bezug_ct` des Tages |
-| Heizkosten Netz | `heiz_netz_kwh` × `bezug_ct` des Tages; € je bewertetem Tag gegen Vorperiode |
-| Netzkosten Heizung / Rest | Heizkosten Netz / Netzkosten gesamt − Heizkosten (Warmwasser, Auto, Sauna, Haus) |
-| Zu entscheiden | Anzahl offener KI-Vorschläge (ohne Hinweise) |
-| Balken | Woche/Monat je Tag, Jahr je Monat; Sonne ↑ (Heizung, Batterie, übrige, Einspeisung), Heizstrom ↓ (Sonne, Batterie, Netz) |
+| Heizstrom aus dem Netz | Heizung × Netzbezug / Verbrauch |
+| Heizstrom aus der Batterie | Heizung × Batterie-Entladung / Verbrauch |
+| Heizstrom aus der Sonne | Rest |
+| Sonne → Heizung / Batterie / Einspeisung | Heizstrom aus Sonne / `batt_laden_kwh` / `einspeisung_kwh` |
+| Sonne → Auto + Warmwasser | PV − Batterie laden − Einspeisung − Heizung aus Sonne (auch Haus, Sauna) |
+| Sonnenanteil | (Sonne + Batterie) / Heizstrom |
+| Gespart durch PV | (Sonne + Batterie) × Bezugspreis des Tages (`energie_tag.bezug_ct` = „Tarife & Preisverlauf“) |
+| Netzkosten Heizung | Heizstrom Netz × Bezugspreis des Tages; Woche/Monat/Jahr: € je Tag gegen Vorperiode |
+| Balken | Tag je Stunde, Woche/Monat je Tag, Jahr je Monat; PV gesamt ↑, Heizstrom ↓ nach Herkunft |
+| Je Raum | `raum_verlauf` (SQL 66) wie bisher; Kosten = Netzkosten Heizung nach Heizstrom je Raum verteilt |
 
-Tage ohne Bewertung (heute, gestern vor 09:55) zählen beim Heizstrom nicht mit; die Karte sagt, wie viele fehlen.
-Werte < 0 werden auf 0 gesetzt.
-
-Farben aus dem Venediger-Theme: Sonne `--success`, Batterie `--primary`, übrige Verbraucher `--energy-neutral`,
-Einspeisung `--accent`, Netz `--energy-import`.
+`energie_stunde` wird seitenweise gelesen (1000-Zeilen-Grenze). Werte < 0 werden 0.
 
 ## Nebenwirkungen geprüft
 
-1. **Wer liest/schreibt dieselben Daten?** Nur lesend: `energie_tag` und `tages_bewertung` (RLS „Authenticated read“,
-   wird schon im Protokoll-Tab gelesen). Keine Schreibzugriffe, kein SQL, keine Edge Function.
-2. **Verhalten über Zeit:** laufender Zeitraum endet wie bisher gestern; gestern vor 09:55 noch ohne Heizstrom →
-   Hinweis „1 Tag noch nicht bewertet“, Sonne-Ring trotzdem; Zeitraum vor dem 26.10.2026 → Hinweis statt Heizstrom-Ring.
-3. **Mit echten Daten nachgerechnet (Dezember 1.–15.):** Sonne 212 kWh → Heizung 53, Batterie 105, übrige 50,
-   Einspeisung 3. Heizstrom 839 kWh → Sonne 6 %, Batterie 8 %, Netz 85 %. Sonnenanteil Heizung 15 %,
-   Heizkosten Netz 214,45 € von 231,43 € Netzkosten, gespart 36,63 €.
-4. **Umstellung:** nur Frontend (Vercel nach Merge), kein Deploy auf dem Österreich-PC.
+1. **Wer liest/schreibt dieselben Daten?** Nur lesend: `energie_tag`, `energie_stunde`, `raum_verlauf`,
+   `ki_vorschlaege`, `heating_settings` (Modus anzeigen). Kein Schreiben, kein SQL, keine Edge Function.
+   `AutoSteuerung.tsx` nur der Untertitel des Abschnitts geändert.
+2. **Verhalten über Zeit:** Tag „heute“ läuft mit (Neuladen alle 5 min), andere Zeiträume enden gestern;
+   leerer Zeitraum → Hinweis „gespeichert ab 13.10.2026“.
+3. **Mit echten Daten nachgerechnet (Dezember 1.–15.):** Sonne 213 kWh → Heizung 24 %, Batterie 50 %,
+   Auto + Warmwasser 25 %, Einspeisung 2 %. Heizstrom 771 kWh → Sonne 7 %, Batterie 8 %, Netz 85 %;
+   Netzkosten Heizung 196,65 € von 231,43 €, gespart 34,24 €. Optisch geprüft (Desktop, Handy) mit diesen Daten.
+4. **Umstellung:** nur Frontend (Vercel nach Merge).
 
 ## Aufgefallen (nicht geändert)
 
-**Zwei Heizstrom-Zahlen:** `energie_tag.heizung_kwh` und `tages_bewertung.heizung_kwh` weichen um rund 5–10 % ab
-(z. B. 15.12.: 61,5 gegen 68,4 kWh); an einzelnen Tagen ist `heiz_netz_kwh` größer als der ganze Netzbezug
-(11.12.: 65,9 gegen 62,6 kWh). Der Überblick nimmt – wie „Wo stehen wir?“ – `tages_bewertung`; der Kostenbalken
-begrenzt die Heizkosten auf die Netzkosten. Ursache klären, bevor eine der beiden Zahlen abgelöst wird.
+**Zwei Heizstrom-Zahlen:** `energie_tag`/`energie_stunde` (SQL 59, „Heizung jetzt“, München) und
+`tages_bewertung` (SQL 50, „Wo stehen wir?“) weichen um 5–10 % ab (Dezember 1.–15.: 771 gegen 839 kWh).
+Der Überblick nimmt die Stundenwerte wie „Heizung jetzt“ und München. Welche Zahl stimmt, ist zu klären,
+danach sollte nur eine übrig bleiben.
 
 ## Offen
 
-- Ansicht **Tag** mit Stundenbalken (wie evcc) – aus `energie_stunde` möglich, bei Bedarf als nächster Schritt.
-- Strompreis: `bezug_ct` ist noch 29,94 ct; Preisfix (~21,54 ct) erst nach schriftlicher Bestätigung eintragen
-  (`doc/STROMTARIFE-UND-EINSPEISUNG-2026-11-25.md`). Kosten und „Gespart“ folgen dann automatisch.
+- Strompreis: in „Tarife & Preisverlauf“ steht 29,94 ct (Jahresabrechnung). Preisfix (~21,54 ct) eintragen, sobald
+  die schriftliche Bestätigung mit Startdatum da ist (`doc/STROMTARIFE-UND-EINSPEISUNG-2026-11-25.md`).
