@@ -8,8 +8,8 @@
 // Heizkonzept (Uli, 27.10. / 02.11. / 14.11.2026):
 //   – Min wird nie unterschritten (Tag und Nacht).
 //   – PV-Überschuss heizt immer, erst Normal, dann PV-Überschuss-Wert, nach Priorität.
-//   – Sonnentag (PV-Überschuss reicht heute für Normal): aus Netz/Batterie nur bis Min, auf die Sonne warten.
-//   – Tag ohne genug Sonne: Normal aus dem Netz nach Priorität (Leistungsgrenze).
+//   – Aus Netz/Batterie an jedem Tag nur bis Min (seit 17.12.2026; vorher am Tag ohne genug Sonne bis Normal).
+//   – Batterie, Warmwasser und Auto regelt der Smartfox/Fronius – wir nutzen nur, was als Überschuss übrig bleibt.
 //   – Abend nach Sonnenuntergang und Nacht: aus Netz/Batterie nur bis Min.
 //   – Abwesend (Kalender): jeder Tag wie ein Sonnentag (Netz nur bis Min, PV lädt).
 // Reine Funktionen ohne Datenbank, damit sie mit echten Daten geprüft werden können.
@@ -32,8 +32,11 @@ export function tagesart(pvRestWh: number, batterieBedarfWh: number, normalBedar
 
 /** Bis wohin darf ein Raum aus Netz oder Batterie geheizt werden (ohne PV-Überschuss)? */
 export type Netzgrenze = 'min' | 'normal';
-export function netzGrenze(z: { nacht: boolean; abend: boolean; sonnentag: boolean; abwesend?: boolean }): Netzgrenze {
-  return (z.nacht || z.abend || z.sonnentag || z.abwesend) ? 'min' : 'normal';
+// 17.12.2026 Grundsatz Uli (doc/FIX-NUR-UEBERSCHUSS-2026-12-17.md): Batterie, Warmwasser und Auto steuern wir nicht.
+// Aus Netz/Batterie wird an JEDEM Tag nur bis Min geheizt; über Min nur mit dem Überschuss, der übrig bleibt.
+// „Normal aus dem Netz am Tag ohne genug Sonne“ (02.11.2026) entfällt. Signatur bleibt für die Aufrufer gleich.
+export function netzGrenze(_z: { nacht: boolean; abend: boolean; sonnentag: boolean; abwesend?: boolean }): Netzgrenze {
+  return 'min';
 }
 
 /** Bis zu welcher Raumtemperatur darf ohne PV-Überschuss geheizt werden? Min immer, Normal nur am Tag ohne genug Sonne. */

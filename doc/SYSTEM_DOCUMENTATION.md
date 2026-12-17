@@ -99,6 +99,14 @@ Wechselrichters (Mindest-SOC), den wir weder steuern noch ändern. **Seit 02.11.
 (Überschuss nach Batterieladung reicht für den Eco-Bedarf); an Tagen ohne genug PV und abends ist Eco das Ziel aus
 Batterie/Netz (fester Tarif, Grundlast ≈ 0). Konzept `doc/KONZEPT-RAUMMODELL-2026-11-02.md`.
 
+**Grundsatz Überschuss (Uli, 17.12.2026 – gilt dauerhaft, nicht neu diskutieren):** Wir steuern **weder Batterie
+noch Warmwasser noch Auto**. Solange die Batterie lädt, ist der PV-Überschuss gering bis null; ist sie voll, gibt es
+Überschuss. Die Heizung schaut nur, **was an Überschuss übrig bleibt**, und verteilt ihn über Min nach Priorität
+(erst Normal, dann PV-Max). Aus Netz/Batterie wird **an jedem Tag nur bis Min** geheizt (Min hat Vorrang, Vorlauf
+0,2 °C). Die PV-Vorhersage hat nur insoweit Wert, als sie sagt, was davon für die Heizung übrig bleiben wird.
+Die Ausnahme „an Tagen ohne genug PV Eco aus Batterie/Netz“ (02.11.2026) ist damit aufgehoben.
+`doc/FIX-NUR-UEBERSCHUSS-2026-12-17.md`.
+
 **Thermostat-Inventar:** 11 statische IPs (192.168.188.42, .43, .61–.69, .79). 10 Local Keys verfügbar.
 
 **Alle Geräte, Schnittstellen und welche Daten die Heizung davon nutzt:** `doc/SCHNITTSTELLEN-HAUS-VENEDIGER.md` (seit 12.11.2026).
@@ -210,7 +218,14 @@ Räume, die in Phase 1/2 **kein** Budget bekommen haben (Budget-Stopp, Rotation,
 | `battery_gate` | Batterie-Schutz aktiv (strict, nur Sonnentag) | „Untergrenze − Abstand“ (seit 02.11.2026 Abstand 0); Notfall darunter bis `battery_gate_max_power_w` (1000 W) |
 | `wait` (Sonnentag) | (PV-Rest − Grundlast − Batterie bis voll) / Eco-Bedarf ≥ Schwelle (1,0 ± KI, Grenzen 0,5–1,5) | „Untergrenze“ |
 | `wait` (abwesend) | laufender Eintrag in `presence_periods` (Abwesenheit, ohne Vorlauf vor Rückkehr), seit 01.11.2026 – auch nach Sonnenuntergang | „Untergrenze“; PV-Überschuss trotzdem Eco → Komfort |
-| `grid` (schlechter Tag) | sonst, und immer nach Sonnenuntergang – **auch bei Batterie unter der Grenze** (seit 02.11.2026) | Eco nach Priorität aus Batterie/Netz, Summe der Raumleistungen ≤ `max_grid_heating_power_w` |
+| `wait` (wenig Sonne) | seit 17.12.2026 jeder andere Tag (ersetzt `grid`) | „Min“; über Min nur mit Überschuss (`[NUR-UEBERSCHUSS]`) |
+| ~~`grid` (schlechter Tag)~~ | bis 16.12.2026; wird seit 17.12.2026 nicht mehr gewählt | ~~Eco nach Priorität aus Batterie/Netz~~ |
+
+**Nur Überschuss (seit 17.12.2026):** Nach allen Budget-Stufen wird das Eco- und Komfort-Budget gedeckelt auf
+Einspeisung + Leistung der heizenden Räume − Netzbezug − Batterie-Entladung. Neu einschalten erst ab
+`pv_surplus_threshold_on` Einspeisung; wer heizt, behält das Budget, solange weder Netz noch Batterie mitheizen.
+Prognose-Mindestbudget, Prognose-Bonus, Batterie-Puffer, Trend-Bonus und Toleranz wirken damit nicht mehr über den
+echten Überschuss hinaus.
 
 **Raummodell / Vorausschau (seit 02.11.2026):** Je Raum gelernte Auskühlrate k (Tabelle `raum_abkuehlung`, View `raum_modell`, SQL 18) und Außentemperatur-Prognose der Nacht → „abends nötig“ für Eco am Morgen. Bei gleicher Priorität bekommt der Raum mit dem größten Nachtbedarf die PV zuerst. Protokoll in `system_settings.raum_vorausschau`, Anzeige Protokoll › Raummodell. Konzept `doc/KONZEPT-RAUMMODELL-2026-11-02.md`.
 
