@@ -61,3 +61,15 @@ rohen PV-Kacheln und der Tageszahl × 0,30.
 ## Einspielen
 1. PR mergen (kein `deno check` auf dem Österreich-PC nötig) → GitHub-Workflow deployt die Edge Functions (Änderung in `_shared/` → alle).
 2. Prüfen nach 1 h: Log `[NUR-UEBERSCHUSS]` und `heating_day_mode.mode = wait`.
+
+## Nachtrag 17.12.2026, 10:30: Halten nach Prognose abgeschaltet
+Nach dem Deploy (10:20) setzte `[NUR-UEBERSCHUSS]` das Budget korrekt auf 0 W, trotzdem heizten Bad Uli und Zimmer Luis
+weiter auf Normal (22 °C) und Haustür über Min – bei 6,2 kW Netzbezug und leerer Batterie. Ursache: zwei ältere
+Halte-Regeln, die sich auf die **Prognose** statt auf den echten Überschuss stützen:
+- `[PV-HALTEN]` (Stufe A2, 16.11.): hält eine PV-Zusage bis `pv_halten_min` (25 min), wenn die Stunden-Prognose
+  Grundlast + Raum deckt.
+- `[TOLERANT-DEACTIVATION]` (§8): lässt einen heizenden Raum bei Budget-Überschreitung weiterheizen, wenn „Prognose reicht“.
+
+Änderung: Beide greifen nur noch, solange Netzbezug + Batterie-Entladung ≤ 200 W (`ohneFremdStrom`). Ein kurzer
+Wolken-Einbruch ohne Netzbezug wird weiter überbrückt; heizen Netz oder Batterie mit, fällt der Raum auf Min zurück.
+Typprüfung: pv-automation 69 / 69 (keine neuen Meldungen).

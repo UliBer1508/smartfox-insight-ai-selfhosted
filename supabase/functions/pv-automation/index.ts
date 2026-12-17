@@ -2721,6 +2721,9 @@ Deno.serve(async (req) => {
       // − Netzbezug − Batterie-Entladung. Keine Zuschläge aus Prognose, Trend, Batterie-Puffer oder Toleranz.
       // Neu einschalten erst ab pv_surplus_threshold_on Einspeisung; wer schon heizt, behält sein Budget, solange
       // weder Netz noch Batterie mitheizen (sonst Ein/Aus im Minutentakt). Räume unter Min laufen getrennt (Tagesmodus).
+      // Netz oder Batterie heizen gerade mit? Dann hält auch keine Toleranz/Zusage einen Raum über Min (17.12.2026).
+      const fremdStromW = Math.max(0, Number(reading.power_io) || 0) + Math.max(0, -batteryPower);
+      const ohneFremdStrom = fremdStromW <= 200;
       {
         const netzBezugNu = Math.max(0, Number(reading.power_io) || 0);
         const entladungNu = Math.max(0, -batteryPower);
@@ -3057,7 +3060,8 @@ Deno.serve(async (req) => {
               && pvSufficientForEco
               && trendStable
               && overshootTolerable
-              && !socGateBlocked;  // Gate aktiv → keine Toleranz mehr (schützt Batterie)
+              && !socGateBlocked  // Gate aktiv → keine Toleranz mehr (schützt Batterie)
+              && ohneFremdStrom;  // 17.12.2026: nur Überschuss – kein Halten, wenn Netz/Batterie mitheizen
 
             if (tolerate) {
               usedBudget += rp.heatingPower;
@@ -3524,7 +3528,9 @@ Deno.serve(async (req) => {
         } catch { /* leer */ }
         const nextHourW = (hourlyWatts[`${today} ${((currentWienHour + 1) % 24).toString().padStart(2, '0')}:00:00`] || 0) * forecastAccuracy;
         const prognoseW = Math.max(currentHourForecastCorrected, nextHourW);
-        const sonne = !socGateBlocked && !afterSunset && pvPower > 500;
+        // 17.12.2026 (FIX-NUR-UEBERSCHUSS): Zusage nur halten, solange weder Netz noch Batterie mitheizen –
+        // die Prognose allein reicht nicht mehr (09:25: Bad Uli + Zimmer Luis hielten Normal bei 6,2 kW Netzbezug).
+        const sonne = !socGateBlocked && !afterSunset && pvPower > 500 && ohneFremdStrom;
         const haltbar = (reason: string | undefined) => !reason || reason.startsWith('Hysterese') || reason.startsWith('Eco kein Budget')
           || reason.startsWith('Eco halten (kein Komfort-Budget') || reason.startsWith('Phase 2 wartet');
         const nextGrant: typeof prevGrant = {};
