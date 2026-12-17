@@ -2111,11 +2111,17 @@ Deno.serve(async (req) => {
         
         if (forecastSoFarWh > 0) {
           // Tatsächliche Produktion aus energy_readings (energy_out = PV-Produktion)
-          const todayStart = `${today}T06:00:00`;
+          // 17.12.2026 Fix: gleiches Zeitfenster wie die Prognose (06:00 Wien bis zur letzten vollen Stunde).
+          // Vorher: Start '…T06:00:00' ohne Zeitzone (= 07:00 Wien) und Ende = jetzt → die laufende Stunde zählte nur
+          // beim Ist mit, die Genauigkeit lag morgens fast immer am Deckel 2,0 (PV-Rest doppelt so hoch).
+          const fensterStart = new Date(Date.now() - (wienNowMin - forecastWindowStartHour * 60) * 60_000);
+          const fensterEnde = new Date(Date.now() - (wienNowMin % 60) * 60_000);
+          fensterStart.setSeconds(0, 0); fensterEnde.setSeconds(0, 0);
           const { data: todayReadings } = await supabase
             .from('energy_readings')
             .select('pv_power, timestamp')
-            .gte('timestamp', todayStart)
+            .gte('timestamp', fensterStart.toISOString())
+            .lt('timestamp', fensterEnde.toISOString())
             .order('timestamp', { ascending: true });
           
           if (todayReadings && todayReadings.length > 2) {
@@ -2707,6 +2713,26 @@ Deno.serve(async (req) => {
             console.log(`[SOC-GATE] ⚠️ SOFT: SOC ${batterySoc}% < ${heatingMinSoc}%, Batterie lädt (${Math.round(batteryPower)}W) → Komfort=0W, Eco erlaubt`);
           }
         }
+      }
+
+      // ============= NUR ÜBERSCHUSS (17.12.2026, doc/FIX-NUR-UEBERSCHUSS-2026-12-17.md) =============
+      // Uli: „Wir steuern weder Batterie noch Warmwasser noch Auto. Wir können nur schauen, was an Überschuss zur
+      // Verfügung steht.“ Über Min heizt nur, was übrig bleibt: Einspeisung + Leistung der gerade heizenden Räume
+      // − Netzbezug − Batterie-Entladung. Keine Zuschläge aus Prognose, Trend, Batterie-Puffer oder Toleranz.
+      // Neu einschalten erst ab pv_surplus_threshold_on Einspeisung; wer schon heizt, behält sein Budget, solange
+      // weder Netz noch Batterie mitheizen (sonst Ein/Aus im Minutentakt). Räume unter Min laufen getrennt (Tagesmodus).
+      {
+        const netzBezugNu = Math.max(0, Number(reading.power_io) || 0);
+        const entladungNu = Math.max(0, -batteryPower);
+        const uebrigW = Math.max(0, gridExport + currentlyHeatingPower - netzBezugNu - entladungNu);
+        const startOk = gridExport >= pvThresholdOn;
+        const haltenOk = currentlyHeatingPower > 0 && netzBezugNu <= 50 && entladungNu <= 50;
+        const nurUeberschussW = (startOk || haltenOk) ? uebrigW : 0;
+        if (availableBudget > nurUeberschussW || comfortBudget > nurUeberschussW) {
+          console.log(`[NUR-UEBERSCHUSS] Eco ${Math.round(availableBudget)}W / Komfort ${Math.round(comfortBudget)}W → höchstens ${Math.round(nurUeberschussW)}W (Einspeisung ${Math.round(gridExport)}W + heizend ${Math.round(currentlyHeatingPower)}W − Netz ${Math.round(netzBezugNu)}W − Batterie ${Math.round(entladungNu)}W${startOk || haltenOk ? '' : ', unter Einschaltschwelle'})`);
+        }
+        availableBudget = Math.min(availableBudget, nurUeberschussW);
+        comfortBudget = Math.min(comfortBudget, nurUeberschussW);
       }
 
       // 12.11.2026 (Bereinigung Stufe 2, Mustergedächtnis §4.3) entfernt: Zuschläge aus analyze-patterns –
@@ -3569,8 +3595,10 @@ Deno.serve(async (req) => {
         // Abwesend (Kalender-Eintrag): jeder Tag wie ein Wartetag – Netz nur bis Untergrenze, PV lädt bis Eco, dann Komfort.
         dayMode = 'wait';
       } else {
-        // Sonnentag → warten auf Überschuss (Untergrenze halten); sonst Eco nach Priorität aus jeder Quelle.
-        dayMode = sunnyDay ? 'wait' : 'grid';
+        // 17.12.2026 (doc/FIX-NUR-UEBERSCHUSS-2026-12-17.md): jeder Tag hält Min und wartet auf Überschuss.
+        // Vorher: kein Sonnentag → 'grid' (Normal nach Priorität aus Batterie/Netz). Der Modus 'grid' bleibt im Code
+        // (allocateDayTargets), wird aber nicht mehr gewählt.
+        dayMode = 'wait';
       }
 
       const nowMsDay = Date.now();
@@ -3586,7 +3614,9 @@ Deno.serve(async (req) => {
         : isAway
           ? 'Abwesend (Kalender)'
         : dayMode === 'wait'
-          ? `Sonnentag (Überschuss nach Batterie ${(surplusAfterBatteryWh / 1000).toFixed(1)} kWh ≥ ${dayThreshold}× Eco-Bedarf)`
+          ? (sunnyDay
+            ? `Sonnentag (Überschuss nach Batterie ${(surplusAfterBatteryWh / 1000).toFixed(1)} kWh ≥ ${dayThreshold}× Normal-Bedarf) → Min halten, Überschuss heizt`
+            : 'wenig Sonne → Min halten, über Min nur mit Überschuss')
           : 'schlechter Tag → Eco aus Batterie/Netz';
       // Batterie-Schutz: eigene, kleinere Grenze nur für Notfall-Heizen (01.11.2026)
       const dayCapW = dayMode === 'battery_gate'
