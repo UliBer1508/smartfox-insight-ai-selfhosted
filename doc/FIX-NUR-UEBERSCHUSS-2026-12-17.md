@@ -50,8 +50,8 @@ Nicht geändert (bewusst):
 - **Nachrechnung (room_heating_logs 09.–17.12., 8–16 Uhr):** Heizstarts mit Ist ≥ Min + 0,3 °C (also Richtung Normal):
   0–3 kWh/Tag (0–7 von 35–68 Starts). Fast alles Heizen tagsüber war schon Min-Halten. Die Regel spart daher wenig
   Netzstrom, beseitigt aber den Widerspruch; an trüben Tagen bleiben die Räume auf Min statt kurz Richtung Normal.
-- **Typprüfung:** `deno check` im Arbeitsbereich nicht möglich (esm.sh gesperrt) – auf dem Österreich-PC vor dem
-  Deploy `deno check supabase/functions/pv-automation/index.ts` laufen lassen (bisher 38 alte Fehler, kein neuer erwartet).
+- **Typprüfung:** `deno check` mit `npm:@supabase/supabase-js` statt esm.sh: pv-automation vorher 69 / nachher 69 Fehler,
+  heizplaner 1 / 1 – dieselben alten Meldungen, kein neuer Fehler.
 
 ## Nächster Schritt (eigener PR)
 Eine Vorhersage für alle, ausgedrückt als **„was bleibt für die Heizung übrig“** (PV − Batterie-Laden − Grundlast/
@@ -59,5 +59,5 @@ Warmwasser/Auto, gelernt aus den Messungen), täglich gegen die Messung mitgesch
 rohen PV-Kacheln und der Tageszahl × 0,30.
 
 ## Einspielen
-1. PR mergen → GitHub-Workflow deployt die Edge Functions (Änderung in `_shared/` → alle).
+1. PR mergen (kein `deno check` auf dem Österreich-PC nötig) → GitHub-Workflow deployt die Edge Functions (Änderung in `_shared/` → alle).
 2. Prüfen nach 1 h: Log `[NUR-UEBERSCHUSS]` und `heating_day_mode.mode = wait`.
