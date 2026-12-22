@@ -257,6 +257,7 @@ KI-Auswertung) und spart selbst keinen Strom.
 | Uli meldet „Ich bin zurück“ | bleibt anwesend, bis der Tesla wieder in Neukirchen und danach in München lädt |
 
 - Umsetzung: `supabase/SQL/67_abwesenheit_tesla.sql`, Trigger auf `tesla_status`, `tesla_ladung` und `presence_periods`. Kein Deploy, keine App-Änderung.
+- **Eingespielt am 22.12.2026** (mit Korrektur: ersetzt Ulis Eintrag den Tesla-Eintrag, zählt das nicht als „Ich bin zurück“).
 - Einstellung `system_settings.abwesenheit_tesla`: `aktiv`, `tage`.
 - **Grenzen:** Erkannt wird das Anstecken, nicht der GPS-Standort. Ein anderes Auto an der Münchner Wallbox zählt mit.
   An der P30X zählt das Einstecken nur bei „Bezahlung AUS“ (so wie Uli lädt).
@@ -266,7 +267,7 @@ KI-Auswertung) und spart selbst keinen Strom.
   `tesla_ladung` schreiben evcc-tesla und Wallbox-Backend per Upsert; der Trigger läuft nur bei neuen Zeilen, ein Fehler
   darin verhindert das Speichern der Ladung nicht.
 - Zeit: Nachträge älter als 24 h und überholte Meldungen werden ignoriert; geteilte Ladungen in Neukirchen beenden nichts.
-- Nachgerechnet mit den Ladungen 25.10.–22.12.: alle 6 Abreisen und alle 5 Rückkehren erkannt; 15 Sonderfälle in einer Testdatenbank richtig.
+- Nachgerechnet mit den Ladungen 25.10.–22.12.: alle 6 Abreisen und alle 5 Rückkehren erkannt; 16 Sonderfälle in einer Testdatenbank richtig.
 
 ## Anhang: Mess-Abfragen
 

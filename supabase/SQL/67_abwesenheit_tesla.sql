@@ -76,7 +76,8 @@ language plpgsql security definer set search_path = public as $$
 begin
   if new.source <> 'tesla' and new.start_at <= now() + interval '1 minute' and new.end_at > now() then
     delete from presence_periods where source = 'tesla' and end_at > now() and start_at >= new.start_at;
-    update presence_periods set end_at = new.start_at, updated_at = now()
+    -- updated_at bewusst nicht ändern: sonst sähe es später wie „Ich bin zurück“ aus
+    update presence_periods set end_at = new.start_at
      where source = 'tesla' and end_at > new.start_at and start_at < new.start_at;
   end if;
   return null;
