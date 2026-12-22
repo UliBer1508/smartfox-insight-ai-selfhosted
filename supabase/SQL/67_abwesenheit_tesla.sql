@@ -1,5 +1,5 @@
 -- 67_abwesenheit_tesla.sql
--- Abwesenheit Venediger automatisch: Tesla lädt in München → „abwesend“, danach wieder in Neukirchen → „anwesend“.
+-- Abwesenheit Venediger automatisch: Tesla in München angesteckt (evcc) → „abwesend“, danach in Neukirchen (Wallbox Manager) → „anwesend“.
 -- Entscheidung Uli 22.12.2026, doc/KONZEPT-ANWESENHEIT-2026-10-28.md §11. Wiederholbar.
 -- Schreibt nur in presence_periods (source = 'tesla'). Keine Temperaturen, keine Heizregeln.
 -- Ausschalten: update system_settings set value = '{"aktiv": false, "tage": 14}' where key = 'abwesenheit_tesla';
@@ -23,7 +23,8 @@ begin
   if p_ort = 'neukirchen' then
     -- nur bei Ankunft (Ladung davor war München), nicht wenn die Wallbox eine Ladung teilt
     select ort into v_vorher from tesla_ladung where beginn < p_beginn order by beginn desc limit 1;
-    if v_vorher is distinct from 'muenchen' then return 'schon da'; end if;
+    if v_vorher is distinct from 'muenchen'
+       and not exists (select 1 from presence_periods where source = 'tesla' and start_at < p_beginn and end_at > p_beginn) then return 'schon da'; end if;
     update presence_periods set end_at = p_beginn, updated_at = p_jetzt where start_at < p_beginn and end_at > p_beginn;
     get diagnostics n = row_count;
     return case when n > 0 then 'anwesend' else 'war anwesend' end;
@@ -36,7 +37,7 @@ begin
   if exists (select 1 from presence_periods where end_at > coalesce(v_nk, '-infinity') and end_at <= p_jetzt
              and end_at <= updated_at + interval '1 minute') then return 'von Hand zurueck'; end if;
   insert into presence_periods (start_at, end_at, note, source)
-  values (p_beginn, p_jetzt + v_tage * interval '1 day', 'Tesla lädt in München', 'tesla');
+  values (p_beginn, p_jetzt + v_tage * interval '1 day', 'Tesla in München angesteckt', 'tesla');
   return 'abwesend';
 end $$;
 
@@ -52,6 +53,22 @@ end $$;
 drop trigger if exists trg_abwesenheit_tesla on public.tesla_ladung;
 create trigger trg_abwesenheit_tesla after insert on public.tesla_ladung
   for each row execute function public.trg_abwesenheit_tesla();
+
+-- München: schon das Anstecken zählt (evcc → tesla_status), nicht erst die gemeldete Ladung
+create or replace function public.trg_abwesenheit_tesla_angesteckt() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if new.ort = 'muenchen' and new.angesteckt is true and old.angesteckt is distinct from true then
+    perform abwesenheit_tesla_pruefen('muenchen', now());
+  end if;
+  return null;
+exception when others then
+  raise warning 'trg_abwesenheit_tesla_angesteckt: %', sqlerrm; return null;
+end $$;
+
+drop trigger if exists trg_abwesenheit_tesla_angesteckt on public.tesla_status;
+create trigger trg_abwesenheit_tesla_angesteckt after update on public.tesla_status
+  for each row execute function public.trg_abwesenheit_tesla_angesteckt();
 
 -- Trägt Uli selbst „weg bis …“ ein, zählt seine Rückkehr statt der 14 Tage
 create or replace function public.trg_abwesenheit_hand_vor_tesla() returns trigger

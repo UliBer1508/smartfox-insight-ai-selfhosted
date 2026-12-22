@@ -8,7 +8,7 @@ und das Projekt verwendet [Semantic Versioning](https://semver.org/lang/de/).
 ## [Unreleased]
 
 ### Neu (`doc/KONZEPT-ANWESENHEIT-2026-10-28.md` §11, SQL 67)
-- Abwesenheit automatisch: Tesla lädt in München → „abwesend“, danach in Neukirchen → „anwesend“. Heizregeln unverändert.
+- Abwesenheit automatisch: Tesla in München angesteckt → „abwesend“, danach in Neukirchen → „anwesend“. Heizregeln unverändert.
 
 ### Darstellung (`doc/UEBERBLICK-HEIZUNG-2026-12-16.md`)
 - Auto-Steuerung › Überblick wie das Mockup (Aufbau nach evcc, Inhalt Heizung): Tag/Woche/Monat/Jahr, Ringe

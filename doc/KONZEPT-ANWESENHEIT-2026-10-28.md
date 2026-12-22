@@ -248,25 +248,25 @@ Entscheidung Uli (22.12.2026): „Wir schauen, ob ich in München bin, und stell
 Abwesend heißt: Das Haus ist leer. **Keine Absenkung, Min bleibt Min** – der Eintrag füllt nur den Kalender (für die
 KI-Auswertung) und spart selbst keinen Strom.
 
-| Ereignis (`tesla_ladung`) | Wirkung auf `presence_periods` |
+| Ereignis | Wirkung auf `presence_periods` |
 |---|---|
-| Neue Ladung in München, kein Eintrag läuft | Eintrag ab Ladebeginn, `source = tesla`, höchstens 14 Tage |
+| Tesla in München angesteckt (`tesla_status`, evcc) oder neue Ladung dort, kein Eintrag läuft | Eintrag ab diesem Zeitpunkt, `source = tesla`, höchstens 14 Tage |
 | Neue Ladung in München, Eintrag läuft (auch von Hand) | nichts – die geplante Rückkehr gilt |
-| Erste Ladung in Neukirchen nach München | laufende Einträge enden, auch von Hand; künftige bleiben |
+| Danach in Neukirchen an der P30X angesteckt (Wallbox Manager legt beim Einstecken sofort eine Auto-Ladung an, Abgleich alle 5 min) | laufende Einträge enden, auch von Hand; künftige bleiben |
 | Uli trägt „weg bis …“ ein, während der Tesla-Eintrag läuft | Ulis Zeitraum ersetzt ihn |
 | Uli meldet „Ich bin zurück“ | bleibt anwesend, bis der Tesla wieder in Neukirchen und danach in München lädt |
 
-- Umsetzung: `supabase/SQL/67_abwesenheit_tesla.sql`, Trigger auf `tesla_ladung` und `presence_periods`. Kein Deploy, keine App-Änderung.
+- Umsetzung: `supabase/SQL/67_abwesenheit_tesla.sql`, Trigger auf `tesla_status`, `tesla_ladung` und `presence_periods`. Kein Deploy, keine App-Änderung.
 - Einstellung `system_settings.abwesenheit_tesla`: `aktiv`, `tage`.
-- **Grenzen:** Erkannt wird nur eine Ladung, nicht der Standort. evcc meldet sie bis zu etwa 2 h später (20.12.: Beginn 16:12,
-  gemeldet 18:14). Lädt ein anderes Auto in München, zählt es mit.
+- **Grenzen:** Erkannt wird das Anstecken, nicht der GPS-Standort. Ein anderes Auto an der Münchner Wallbox zählt mit.
+  An der P30X zählt das Einstecken nur bei „Bezahlung AUS“ (so wie Uli lädt).
 
 **Nebenwirkungen geprüft (Regel 08.11.2026):**
 - Wer liest/schreibt: `presence_periods` lesen pv-automation, heizplaner, ki-tagesanalyse, App – alle ohne Prüfung von `source`.
   `tesla_ladung` schreiben evcc-tesla und Wallbox-Backend per Upsert; der Trigger läuft nur bei neuen Zeilen, ein Fehler
   darin verhindert das Speichern der Ladung nicht.
 - Zeit: Nachträge älter als 24 h und überholte Meldungen werden ignoriert; geteilte Ladungen in Neukirchen beenden nichts.
-- Nachgerechnet mit den Ladungen 25.10.–22.12.: alle 6 Abreisen und alle 5 Rückkehren erkannt; 11 Sonderfälle in einer Testdatenbank richtig.
+- Nachgerechnet mit den Ladungen 25.10.–22.12.: alle 6 Abreisen und alle 5 Rückkehren erkannt; 15 Sonderfälle in einer Testdatenbank richtig.
 
 ## Anhang: Mess-Abfragen
 
