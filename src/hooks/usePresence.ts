@@ -19,9 +19,15 @@ export interface PresenceState {
   away: boolean;
   inLead: boolean;            // Vorlauf: Abwesenheit endet bald, gilt schon als anwesend
   until: string | null;       // abwesend bis (Rückkehr)
+  openSince: string | null;   // abwesend ohne geplante Rückkehr („Ich fahre“ oder Tesla in München) seit …
   next: PresencePeriod | null; // nächste geplante Abwesenheit
   current: PresencePeriod[];  // laufende Abwesenheiten (start_at ≤ jetzt < end_at)
 }
+
+/** Einträge ohne geplante Rückkehr: Ende ist nur eine Obergrenze und wird nicht angezeigt. */
+export const LEAVE_NOTE = 'Ich fahre';
+const OPEN_DAYS = 14; // wie system_settings.abwesenheit_tesla.tage (SQL 67)
+const isOpenEnded = (p: PresencePeriod) => p.source === 'tesla' || (p.source === 'quick' && p.note === LEAVE_NOTE);
 
 export function computePresence(periods: PresencePeriod[], settings: Pick<HeatingSettings, 'presence_control_enabled' | 'presence_lead_hours'> | null, nowMs = Date.now()): PresenceState {
   const enabled = settings?.presence_control_enabled !== false;
@@ -32,13 +38,14 @@ export function computePresence(periods: PresencePeriod[], settings: Pick<Heatin
   const current = open.filter(p => new Date(p.start_at).getTime() <= nowMs);
   const next = open.find(p => new Date(p.start_at).getTime() > nowMs) ?? null;
   const awayNow = current.filter(p => new Date(p.end_at).getTime() - leadH * 3600_000 > nowMs);
-  if (!enabled) return { enabled, away: false, inLead: false, until: null, next, current };
+  if (!enabled) return { enabled, away: false, inLead: false, until: null, openSince: null, next, current };
   if (awayNow.length > 0) {
     const until = awayNow.map(p => p.end_at).sort().slice(-1)[0];
-    return { enabled, away: true, inLead: false, until, next, current };
+    const last = awayNow.find(p => p.end_at === until)!;
+    return { enabled, away: true, inLead: false, until, openSince: isOpenEnded(last) ? last.start_at : null, next, current };
   }
   const until = current.length > 0 ? current.map(p => p.end_at).sort().slice(-1)[0] : null;
-  return { enabled, away: false, inLead: current.length > 0, until, next, current };
+  return { enabled, away: false, inLead: current.length > 0, until, openSince: null, next, current };
 }
 
 export function usePresence(settings: Pick<HeatingSettings, 'presence_control_enabled' | 'presence_lead_hours'> | null) {
@@ -109,12 +116,13 @@ export function usePresence(settings: Pick<HeatingSettings, 'presence_control_en
     return true;
   }, [load]);
 
-  /** Schnellschalter „Ich bin weg bis …“: neue Abwesenheit ab jetzt. */
-  const awayUntil = useCallback(async (endIso: string) => {
-    return add(new Date().toISOString(), endIso, 'Schnellschalter', 'quick');
+  /** Button „Ich fahre“: Abwesenheit ab jetzt, ohne geplante Rückkehr. */
+  const leaveNow = useCallback(async () => {
+    const now = Date.now();
+    return add(new Date(now).toISOString(), new Date(now + OPEN_DAYS * 86400_000).toISOString(), LEAVE_NOTE, 'quick');
   }, [add]);
 
-  /** Schnellschalter „Ich bin zurück“: laufende Abwesenheiten enden jetzt. Künftige bleiben stehen. */
+  /** Button „Ich komme“: laufende Abwesenheiten enden jetzt. Künftige bleiben stehen. */
   const backNow = useCallback(async () => {
     const now = Date.now();
     const running = periods.filter(p => new Date(p.start_at).getTime() < now && new Date(p.end_at).getTime() > now);
@@ -131,5 +139,5 @@ export function usePresence(settings: Pick<HeatingSettings, 'presence_control_en
     return true;
   }, [periods, load]);
 
-  return { periods, state, isLoading, available, add, update, remove, awayUntil, backNow, reload: load };
+  return { periods, state, isLoading, available, add, update, remove, leaveNow, backNow, reload: load };
 }

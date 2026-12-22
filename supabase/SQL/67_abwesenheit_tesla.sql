@@ -32,9 +32,10 @@ begin
 
   -- München: ein laufender Eintrag (auch von Hand, mit geplanter Rückkehr) gilt weiter
   if exists (select 1 from presence_periods where start_at <= p_jetzt and end_at > p_jetzt) then return 'schon abwesend'; end if;
-  -- Hat Uli seit der letzten Ladung in Neukirchen selbst „zurück“ gemeldet, bleibt es dabei
+  -- „Ich komme“ gedrückt und vor der Abfahrt in München noch einmal angesteckt: bleibt anwesend.
+  -- Gilt 6 h (hin und zurück je 3 h) – danach heißt Anstecken in München wieder: nicht im Haus.
   select max(beginn) into v_nk from tesla_ladung where ort = 'neukirchen' and beginn < p_beginn;
-  if exists (select 1 from presence_periods where end_at > coalesce(v_nk, '-infinity') and end_at <= p_jetzt
+  if exists (select 1 from presence_periods where end_at > coalesce(v_nk, '-infinity') and end_at <= p_jetzt and end_at > p_beginn - interval '6 hours'
              and end_at <= updated_at + interval '1 minute') then return 'von Hand zurueck'; end if;
   insert into presence_periods (start_at, end_at, note, source)
   values (p_beginn, p_jetzt + v_tage * interval '1 day', 'Tesla in München angesteckt', 'tesla');
@@ -76,7 +77,8 @@ language plpgsql security definer set search_path = public as $$
 begin
   if new.source <> 'tesla' and new.start_at <= now() + interval '1 minute' and new.end_at > now() then
     delete from presence_periods where source = 'tesla' and end_at > now() and start_at >= new.start_at;
-    update presence_periods set end_at = new.start_at, updated_at = now()
+    -- updated_at bewusst nicht ändern: sonst sähe es später wie „Ich bin zurück“ aus
+    update presence_periods set end_at = new.start_at
      where source = 'tesla' and end_at > new.start_at and start_at < new.start_at;
   end if;
   return null;

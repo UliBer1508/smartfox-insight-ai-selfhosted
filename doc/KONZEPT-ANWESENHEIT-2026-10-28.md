@@ -254,9 +254,14 @@ KI-Auswertung) und spart selbst keinen Strom.
 | Neue Ladung in München, Eintrag läuft (auch von Hand) | nichts – die geplante Rückkehr gilt |
 | Danach in Neukirchen an der P30X angesteckt (Wallbox Manager legt beim Einstecken sofort eine Auto-Ladung an, Abgleich alle 5 min) | laufende Einträge enden, auch von Hand; künftige bleiben |
 | Uli trägt „weg bis …“ ein, während der Tesla-Eintrag läuft | Ulis Zeitraum ersetzt ihn |
-| Uli meldet „Ich bin zurück“ | bleibt anwesend, bis der Tesla wieder in Neukirchen und danach in München lädt |
+| Uli drückt „Ich komme“ | sofort anwesend (Fahrt etwa 3 h). Anstecken in München in den nächsten 6 h ändert daran nichts, danach gilt wieder „abwesend“ |
+| Uli drückt „Ich fahre“ | abwesend ab jetzt, ohne geplante Rückkehr (höchstens 14 Tage). Vergessen: Anstecken in München erledigt es |
 
-- Umsetzung: `supabase/SQL/67_abwesenheit_tesla.sql`, Trigger auf `tesla_status`, `tesla_ladung` und `presence_periods`. Kein Deploy, keine App-Änderung.
+**Button in der Übersicht (Uli, 22.12.2026):** abwesend → „Ich komme“, anwesend → „Ich fahre“. Ersetzt „Ich bin zurück“ und
+„Ich bin weg bis …“; geplante Zeiträume weiter im Kalender (Einstellungen › Anwesenheit).
+
+- Umsetzung: `supabase/SQL/67_abwesenheit_tesla.sql`, Trigger auf `tesla_status`, `tesla_ladung` und `presence_periods`. Kein Function-Deploy; App (Button) über Vercel.
+- **Eingespielt am 22.12.2026** (mit Korrektur: ersetzt Ulis Eintrag den Tesla-Eintrag, zählt das nicht als „Ich bin zurück“).
 - Einstellung `system_settings.abwesenheit_tesla`: `aktiv`, `tage`.
 - **Grenzen:** Erkannt wird das Anstecken, nicht der GPS-Standort. Ein anderes Auto an der Münchner Wallbox zählt mit.
   An der P30X zählt das Einstecken nur bei „Bezahlung AUS“ (so wie Uli lädt).
@@ -266,7 +271,7 @@ KI-Auswertung) und spart selbst keinen Strom.
   `tesla_ladung` schreiben evcc-tesla und Wallbox-Backend per Upsert; der Trigger läuft nur bei neuen Zeilen, ein Fehler
   darin verhindert das Speichern der Ladung nicht.
 - Zeit: Nachträge älter als 24 h und überholte Meldungen werden ignoriert; geteilte Ladungen in Neukirchen beenden nichts.
-- Nachgerechnet mit den Ladungen 25.10.–22.12.: alle 6 Abreisen und alle 5 Rückkehren erkannt; 15 Sonderfälle in einer Testdatenbank richtig.
+- Nachgerechnet mit den Ladungen 25.10.–22.12.: alle 6 Abreisen und alle 5 Rückkehren erkannt; 19 Sonderfälle in einer Testdatenbank richtig.
 
 ## Anhang: Mess-Abfragen
 
