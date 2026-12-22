@@ -1,6 +1,6 @@
 # Konzept: Anwesenheit – „Ich bin da / Ich bin weg“
 
-**Stand:** 15. November 2026 · **Status:** FREIGEGEBEN (Uli, 28.10.2026) – Kalender 29.10. (§7), Komfort bei Abwesenheit 30.10. (§8), **umgedreht 01.11.2026: Grundzustand anwesend, Kalender = Abwesenheiten (§9)**, Nacht = Min seit 14.11.2026 (§10)
+**Stand:** 15. November 2026 · **Status:** FREIGEGEBEN (Uli, 28.10.2026) – Kalender 29.10. (§7), Komfort bei Abwesenheit 30.10. (§8), **umgedreht 01.11.2026: Grundzustand anwesend, Kalender = Abwesenheiten (§9)**, Nacht = Min seit 14.11.2026 (§10), Tesla trägt Abwesenheit ein (§11, 22.12.2026, SQL 67)
 
 > **Ab 01.11.2026 gilt Abschnitt 9, mit den Begriffen und der Nachtregel aus Abschnitt 10.** Abschnitte 3–8 beschreiben frühere Fassungen; wo sie §9/§10 widersprechen, gilt §9/§10. „Frostschutz“ in der Nacht gilt nicht mehr.
 **Supabase:** `pflnniklvqbwjwrjswaz` · **Betrifft:** `pv-automation`, `heating_settings`, neue Tabelle
@@ -106,7 +106,7 @@ from presence_periods order by start_at desc limit 10;
 1. Abwesenheitstage im Mustergedächtnis (`daily_pattern_scores`, `best_match_today`) und in der
    Analyse („Eingespeist, während Räume unter Komfort“) kennzeichnen bzw. ausklammern.
 2. Nachrechnen der Ersparnis mit kälteren Tagen (Abfragen im Anhang).
-3. Später möglich: Handy im WLAN (FritzBox) setzt „anwesend“ automatisch – nie automatisch „weg“.
+3. Später möglich: Handy im WLAN (FritzBox) setzt „anwesend“ automatisch – nie automatisch „weg“. *(Überholt 22.12.2026: „weg“ kommt automatisch vom Tesla, §11.)*
 
 ## 7. Kalender mit Monat / Woche / Tag (29.10.2026)
 
@@ -212,6 +212,9 @@ Zwischen 1 und 2 liest die alte Funktion den leeren Kalender als „abwesend“ 
 
 ## 10. Stand 15.11.2026: drei Temperaturen, Nacht = Min (Code geprüft)
 
+> **Seit 17.12.2026 überholt** (`doc/FIX-NUR-UEBERSCHUSS-2026-12-17.md`): Auch anwesend heizen Netz und Batterie nur bis Min,
+> über Min nur PV-Überschuss. Anwesend und abwesend heizen damit gleich.
+
 Seit 14.11.2026 gibt es je Raum nur noch **Min / Normal / PV-Max** (`doc/FIX-DREI-TEMPERATUREN-2026-11-14.md`).
 Nachts gilt nicht mehr Frostschutz 5 °C, sondern **Min** (seit 06.11.2026 auch ab Sonnenuntergang, `doc/FIX-ABEND-WIE-NACHT-2026-11-06.md`).
 Damit gilt für die Anwesenheit:
@@ -238,6 +241,32 @@ Nur Texte berichtigt (keine Logik): diese Doku (Nacht „Frostschutz“) und ein
 `pv-automation` („abwesend … kein Komfort“, galt nur 28.–30.10.2026).
 
 Nicht geprüft: Alexa-Befehle (`heizung-muenchen`, `alexa-heizung`) – siehe §9.
+
+## 11. Tesla trägt die Abwesenheit ein (22.12.2026)
+
+Entscheidung Uli (22.12.2026): „Wir schauen, ob ich in München bin, und stellen auf abwesend in Venedigersiedlung.“
+Abwesend heißt: Das Haus ist leer. **Keine Absenkung, Min bleibt Min** – der Eintrag füllt nur den Kalender (für die
+KI-Auswertung) und spart selbst keinen Strom.
+
+| Ereignis | Wirkung auf `presence_periods` |
+|---|---|
+| Tesla in München angesteckt (`tesla_status`, evcc) oder neue Ladung dort, kein Eintrag läuft | Eintrag ab diesem Zeitpunkt, `source = tesla`, höchstens 14 Tage |
+| Neue Ladung in München, Eintrag läuft (auch von Hand) | nichts – die geplante Rückkehr gilt |
+| Danach in Neukirchen an der P30X angesteckt (Wallbox Manager legt beim Einstecken sofort eine Auto-Ladung an, Abgleich alle 5 min) | laufende Einträge enden, auch von Hand; künftige bleiben |
+| Uli trägt „weg bis …“ ein, während der Tesla-Eintrag läuft | Ulis Zeitraum ersetzt ihn |
+| Uli meldet „Ich bin zurück“ | bleibt anwesend, bis der Tesla wieder in Neukirchen und danach in München lädt |
+
+- Umsetzung: `supabase/SQL/67_abwesenheit_tesla.sql`, Trigger auf `tesla_status`, `tesla_ladung` und `presence_periods`. Kein Deploy, keine App-Änderung.
+- Einstellung `system_settings.abwesenheit_tesla`: `aktiv`, `tage`.
+- **Grenzen:** Erkannt wird das Anstecken, nicht der GPS-Standort. Ein anderes Auto an der Münchner Wallbox zählt mit.
+  An der P30X zählt das Einstecken nur bei „Bezahlung AUS“ (so wie Uli lädt).
+
+**Nebenwirkungen geprüft (Regel 08.11.2026):**
+- Wer liest/schreibt: `presence_periods` lesen pv-automation, heizplaner, ki-tagesanalyse, App – alle ohne Prüfung von `source`.
+  `tesla_ladung` schreiben evcc-tesla und Wallbox-Backend per Upsert; der Trigger läuft nur bei neuen Zeilen, ein Fehler
+  darin verhindert das Speichern der Ladung nicht.
+- Zeit: Nachträge älter als 24 h und überholte Meldungen werden ignoriert; geteilte Ladungen in Neukirchen beenden nichts.
+- Nachgerechnet mit den Ladungen 25.10.–22.12.: alle 6 Abreisen und alle 5 Rückkehren erkannt; 15 Sonderfälle in einer Testdatenbank richtig.
 
 ## Anhang: Mess-Abfragen
 
