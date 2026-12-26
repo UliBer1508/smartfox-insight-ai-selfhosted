@@ -16,6 +16,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { EnergyReading } from '@/types/energy';
 import { Room } from '@/types/room';
 import { HeatingSettings } from '@/types/heating';
+import { giltHeute, useKiWissen } from '@/hooks/useKiWissen';
 import { TZ, roomPowerW, fmtKW, fmtTime, fmtC, grundFuer, sparHinweise, erklaereAbweichung, DayModeRoom, Befehl, TState, Prognose, Halt } from '@/lib/heizungJetzt';
 import { AlertTriangle, Flame, CheckCircle2, Lightbulb } from 'lucide-react';
 
@@ -173,6 +174,7 @@ export function HeatingNowCard({ rooms, reading, night, heute, grundlast, settin
   rooms: Room[]; reading: EnergyReading | null; night: boolean; heute: Map<string, RaumHeute>; grundlast: number | null;
   settings: HeatingSettings; dayRooms: Map<string, DayModeRoom>;
 }) {
+  const { eintraege: wissen } = useKiWissen();
   const grenze = useGrenze(night);
   const { befehle, befund, prognose, halt } = useHeizKontext();
   const heizend = rooms.filter(r => r.tuya_device_id && r.is_heating);
@@ -226,6 +228,7 @@ export function HeatingNowCard({ rooms, reading, night, heute, grundlast, settin
     gemessenW: gemessen, messungAt: reading?.timestamp, heizend: heizend.map(mitZeit),
     alleRaeume: rooms.filter(r => r.tuya_device_id).map(mitZeit), mitPv, autoText,
     abschaltIds: new Set(heizend.filter(r => gruende.get(r.id)?.art === 'abschalten').map(r => r.id)),
+    warmwasser: wissen.find(w => w.warmwasser_dauernd && giltHeute(w)) ?? null,   // 26.12.2026, SQL 68
   });
 
   return (

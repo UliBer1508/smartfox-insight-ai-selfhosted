@@ -534,6 +534,11 @@ Zuletzt erneuert 15.11.2026, nächste Erneuerung ca. **15.05.2027**. Ablauf und 
 ### KI › Zu entscheiden (seit 04.11.2026)
 Alle Vorschläge an einem Platz, in einfachen Worten (Konzept KI-Vorschläge §9). **`ki-tagesanalyse`** (täglich 10:00 über `analysis-scheduler`, nach der Tagesnote 09:55) schreibt `ki_tagespaket` (Rückblick auf gestern) und `ki_vorschlaege`: drei feste Regeln über 7 Tage (Untergrenze je Raum, Heizleistung ohne Sonne, Estrich laden bis je Raum), nur Whitelist-Werte (SQL 20), nur bei ≥ 3 passenden Tagen, höchstens 3 am Tag; 3 Tage nach jeder Genehmigung Wirkungsbericht über die Tagesnote, bei Verschlechterung Rücknahme-Frage. Tageswerte je Raum aus `ki_raum_tag(p_tag)`. Die Batterie-Empfehlung erscheint im selben Format; geschrieben wird sie weiterhin nur über `battery-soc-decision` (jetzt auch mit eigenem Wert). Seit 06.11.2026 schlägt auch die Leistungsmessung (`measure-room-power`, 09:30) Raumleistungen vor (`heating_power_w`). Die stündlichen Gemini-Vorschläge (`ai-parameter-advisor-15min`) sind seit SQL 21 abgeschaltet. **Die KI ändert nichts selbst.**
 
+### Wissen für die KI (seit 26.12.2026)
+KI › „Gelerntes Wissen“ (Tabelle `ki_wissen`, SQL 68): Einträge von Uli mit Zeitraum. `ki-wissen-verstehen` (Haiku) liest den Text,
+Uli bestätigt. Gelesen von `ki-tagesanalyse` (Regel 4/5, Haiku) und „Heizung jetzt“ – nicht von `pv-automation`/`heizplaner`, steuert nichts.
+`doc/KONZEPT-KI-WISSEN-2026-12-26.md`.
+
 ### Haiku prüft mit (seit 26.11.2026; v3 seit 04.12.2026)
 Am Ende von `ki-tagesanalyse` liest Haiku (`claude-haiku-5-5`, Schalter `system_settings.ki_haiku`) alle Daten (30 Tage
 je Raum, Haus, Abwesenheit, Gegenrechnung, Wochenvergleiche) und schlägt bis zu **3 Werte** aus der Whitelist (Stufe
@@ -723,6 +728,9 @@ Trigger `protect_rooms_sensitive_columns`: anon kann NICHT `tuya_device_id` / `l
 
 ### 2026-12-16 — Überblick: Heizung auf einen Blick (nur Darstellung)
 - Auto-Steuerung › Überblick wie das Mockup: Ringe Sonne / Heizstrom, vier Kennzahlen, Verlauf Gesamt / Je Raum, Zeitraum Tag bis Jahr; Heizstrom-Herkunft je Stunde aus `energie_stunde` wie „Heizung jetzt“ (SQL 59). Keine Logikänderung. Befund: zwei Heizstrom-Zahlen (`energie_stunde` vs. `tages_bewertung`) weichen 5–10 % ab – offen. `doc/UEBERBLICK-HEIZUNG-2026-12-16.md`.
+
+### 2026-12-26 — Wissen für die KI
+- KI › „Gelerntes Wissen“ nach dem Vorbild von Max, SQL 68, neue Edge Function `ki-wissen-verstehen`. `doc/KONZEPT-KI-WISSEN-2026-12-26.md`.
 
 ### 2026-12-04 — Haiku v3: alle einstellbaren Werte, Regel-Ideen, Wochenvergleich
 - Uli: „Du hattest die Aufgabe, mit Haiku eine KI mit Intelligenz einzubauen, die unsere Planung verbessern soll.“ Haiku v2 durfte nur 3 Werte vorschlagen (Vorgabe von Claude im Konzept 26.11.) → 7 Läufe, 0 Vorschläge, 13 Hinweise, meist Wiederholungen.

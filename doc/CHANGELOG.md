@@ -7,6 +7,11 @@ und das Projekt verwendet [Semantic Versioning](https://semver.org/lang/de/).
 
 ## [Unreleased]
 
+### Neu (`doc/KONZEPT-KI-WISSEN-2026-12-26.md`, SQL 68)
+- KI › „Gelerntes Wissen“ wie bei Max: Uli schreibt auf, was die Messwerte nicht zeigen (Besuch, Warmwasser heizt dauernd nach),
+  Haiku liest den Text, Uli bestätigt. Mit Zeitraum. Beachtet von Haiku, den Regeln „Min senken“ und „Heizung jetzt“.
+  Keine Änderung an der Steuerung.
+
 ### Neu (`doc/KONZEPT-ANWESENHEIT-2026-10-28.md` §11, SQL 67)
 - Abwesenheit automatisch: Tesla in München angesteckt → „abwesend“, danach in Neukirchen → „anwesend“. Heizregeln unverändert.
 - Übersicht: ein Button „Ich komme“ / „Ich fahre“ statt „Ich bin zurück“ / „Ich bin weg bis …“.

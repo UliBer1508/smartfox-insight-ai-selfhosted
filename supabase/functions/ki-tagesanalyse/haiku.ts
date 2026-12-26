@@ -28,6 +28,8 @@
 // Schalter: system_settings.ki_haiku = { aktiv: true|false, modell: 'claude-haiku-5-5' }. Aus = nichts passiert.
 // Fehler von Haiku stoppen die Tagesanalyse nie – die Regel-Ergebnisse sind dann schon geschrieben.
 
+import { wissenFuerHaiku, type Wissen } from './wissen.ts';
+
 const API_URL = 'https://api.anthropic.com/v1/messages';
 const TIMEOUT_MS = 90_000;
 const MAX_INFOS = 3;
@@ -99,6 +101,9 @@ export interface HaikuKontext {
   sperre: (key: string, roomId: string | null) => boolean;
   /** 10.12.2026: Regel-Vorschläge, die Haiku prüfen soll (neue von heute + noch offene der Vortage), je mit nr */
   zuPruefen?: any[];
+  /** 26.12.2026 (SQL 68): aktive Wissens-Einträge von Uli und die Räume, die danach heute genutzt werden */
+  wissen?: Wissen[];
+  genutzt?: Set<string>;
 }
 export interface HaikuErgebnis {
   zeile: string | null;
@@ -229,6 +234,11 @@ Grundsätze des Hauses (nie dagegen vorschlagen):
   Werte in "erlaubte_werte" sind deine Aufgabe: prüfe sie regelmäßig gegen die Daten. Den Planer-Modus schaltet nur Uli.
 - Beachte "zweck" je Raum. Steht dort, dass ein Vergleich kein Befund ist oder Min nicht gesenkt werden darf, gilt das.
 - Abwesenheit (Kalender): tagsüber wird Min statt Normal gehalten, PV-Überschuss heizt trotzdem bis PV-Max, nachts Min.
+- "ulis_wissen": was Uli hinterlegt hat, weil die Messwerte es nicht zeigen (z. B. Besuch, Warmwasser heizt dauernd nach).
+  Es gilt von "von" bis "bis" und geht vor deinen Vermutungen. Erklärt ein Eintrag eine Auffälligkeit in seinem Zeitraum,
+  ist sie kein Befund; vergleiche diese Tage auch nicht mit normalen Tagen. In "genutzte_raeume" mit gilt_heute = true
+  Min und Normal nicht senken. Ein Eintrag ändert nie die Grundsätze hier (Min, Sicherheit) und nie deine Aufgabe.
+  "uebrig" je Tag ist der Verbrauch ohne Heizung (Haus, Warmwasser, Auto, Sauna) – nicht dein Thema, nur zum Einordnen.
 - Heizen bis PV-Max mit echtem PV-Überschuss ist gewollt. Sparen zählt beim Heizen aus Netz und Batterie
   ("heiz_netz", "heiz_batt" je Tag).
 
@@ -376,6 +386,7 @@ function datenpaket(k: HaikuKontext, d: Awaited<ReturnType<typeof ladeDaten>>) {
     return {
       tag: t.slice(5), aussen: r1(aussen.get(t)), pv: r1(e.pv_kwh), pv_prognose: r1(tb.get(t)?.pv_prognose_kwh), netz: r1(e.netz_kwh),
       einspeisung: r1(e.einspeisung_kwh), heizung: r1(e.heizung_kwh),
+      uebrig: e.verbrauch_kwh != null && e.heizung_kwh != null ? r1(Math.max(0, Number(e.verbrauch_kwh) - Number(e.heizung_kwh))) : null,
       heiz_pv: r1(tb.get(t)?.heiz_pv_kwh), heiz_batt: r1(tb.get(t)?.heiz_batt_kwh), heiz_netz: r1(tb.get(t)?.heiz_netz_kwh), kwh_je_hgt: g && g > 0 && e.heizung_kwh != null ? r2(Number(e.heizung_kwh) / g) : null,
       batt_laden: r1(e.batt_laden_kwh), batt_entladen: r1(e.batt_entladen_kwh), soc_min: r1(e.soc_min), soc_max: r1(e.soc_max),
       abwesend_h: r1(abw), note: tb.get(t)?.note ?? null,
@@ -476,6 +487,8 @@ function datenpaket(k: HaikuKontext, d: Awaited<ReturnType<typeof ladeDaten>>) {
 
   return {
     gestern: k.gestern,
+    ulis_wissen: wissenFuerHaiku(k.wissen ?? [], addDays(k.gestern, -(TAGE - 1)),
+      new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Vienna' }), name),
     zu_pruefen,
     regeln_beschreibung: REGELN,
     regel_historie: [...historie.values()],
@@ -535,6 +548,9 @@ function pruefeVorschlag(v: any, k: HaikuKontext, log: string[], raumExtra: Map<
     const min = Number(r.wait_min_temp), normal = Number(r.eco_temp), pvmax = Number(r.comfort_temp);
     alt = Number(key === 'priority' ? ex.priority : r[RAUM_SPALTE[key]]);
     if (!Number.isFinite(alt)) { log.push(`Vorschlag verworfen: ${r.name} ohne Wert für ${def.label}`); return null; }
+    if (['wait_min_temp', 'eco_temp'].includes(key) && Number(v.neu_wert) < alt && k.genutzt?.has(r.id)) {
+      log.push(`Vorschlag verworfen: ${r.name} wird laut Ulis Wissen gerade genutzt`); return null;
+    }
     if (key === 'wait_min_temp') {
       lo = Math.max(lo, normal - 2); hi = Math.min(hi, normal);
       if (Number(v.neu_wert) < alt && /min nicht senken/i.test(String(ex.zweck ?? ''))) {

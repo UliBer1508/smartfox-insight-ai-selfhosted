@@ -13,6 +13,7 @@ import { AIStatusWidget } from '@/components/heating/AIStatusWidget';
 import { AIShadowDecisions } from '@/components/heating/AIShadowDecisions';
 import { AutomationStatusCard } from '@/components/heating/AutomationStatusCards';
 import { ZuEntscheiden } from './ZuEntscheiden';
+import { KiWissenKarte } from './KiWissen';
 import { PriceSuggestionBanner } from '@/components/energy/PriceSuggestionBanner';
 import { Klappabschnitt } from '@/components/layout/Klappabschnitt';
 
@@ -50,6 +51,9 @@ export function KiTab({ rooms, currentReading, onNavigate }: {
           <AIStatusWidget rooms={rooms} pvPower={currentReading?.pv_power ?? null} soc={currentReading?.battery_soc ?? null} />
         </div>
       </div>
+
+      {/* 26.12.2026: Wissen von Uli, wie „Max: Gelerntes Wissen“ – doc/KONZEPT-KI-WISSEN-2026-12-26.md */}
+      <KiWissenKarte rooms={rooms} />
 
       <Section n={1} title="Zu entscheiden" question="Was schlägt die KI vor? Ja, anderer Wert oder Nein.">
         <ZuEntscheiden />
