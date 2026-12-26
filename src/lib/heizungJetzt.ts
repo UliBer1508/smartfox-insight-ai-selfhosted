@@ -140,6 +140,8 @@ export function sparHinweise(o: {
 //      wahrscheinlich gerade nicht, obwohl das Thermostat „heizt“ meldet.
 //   4. Bleibt „zu viel“: mit Sonne wahrscheinlich Warmwasser (Heizstab, Smartfox, nicht messbar), ohne Sonne ein Gerät im Haus.
 export const ABWEICHUNG_HINWEIS_W = 500;
+/** Heizstab ~3 kW plus 500 W Haushalt – bis dahin erklärt Warmwasser die Abweichung allein. */
+export const WARMWASSER_MAX_W = 3500;
 export type RaumMitZeit = Room & { heizt_seit?: string | null; last_heating_end?: string | null };
 
 export function erklaereAbweichung(o: {
@@ -147,6 +149,8 @@ export function erklaereAbweichung(o: {
   mitPv: boolean; autoText: string; nowMs?: number;
   /** Räume mit Ausschaltbefehl vor < 15 min, die noch „heizt“ melden (grundFuer art 'abschalten'). */
   abschaltIds?: Set<string>;
+  /** 26.12.2026 (ki_wissen, SQL 68): Eintrag, laut dem das Warmwasser gerade dauernd nachheizt. */
+  warmwasser?: { begriff: string; bedeutung: string } | null;
 }): { ok: boolean; text: string } {
   const now = o.nowMs ?? Date.now();
   if (o.gemessenW == null || !o.messungAt) return { ok: true, text: 'Keine aktuellen Fronius-Daten.' };
@@ -200,6 +204,14 @@ export function erklaereAbweichung(o: {
     return { ok: false, text: `${fmtKW(-diff)} weniger als gemeldet.${zeitText} Keine Kombination der heizenden Räume passt – vermutlich stimmen mehrere Raumleistungen nicht (Einstellungen › Räume).` };
   }
   // 4) zu viel
+  // 26.12.2026: Uli hat hinterlegt, dass das Warmwasser dauernd nachheizt → Ursache nennen statt raten. Bis zur
+  // Leistung des Heizstabs (~3 kW) plus etwas Haushalt keine Warnung, darüber muss noch etwas anderes laufen.
+  if (o.warmwasser) {
+    const passt = diff <= WARMWASSER_MAX_W;
+    return { ok: passt, text: `${fmtKW(diff)} mehr, als die heizenden Räume erklären.${zeitText} ${o.autoText}. `
+      + `Wahrscheinlich Warmwasser – laut deinem Wissen („${o.warmwasser.begriff}“) heizt es gerade dauernd nach. `
+      + (passt ? 'Gemessen wird es nicht.' : 'Für den Heizstab allein ist es zu viel: Es läuft noch etwas anderes (Herd, Sauna …).') };
+  }
   return { ok: false, text: `${fmtKW(diff)} mehr, als die heizenden Räume erklären.${zeitText} ${o.autoText}. `
     + (o.mitPv
       ? 'Wahrscheinlich Warmwasser: Der Smartfox gibt Überschuss an den Heizstab (keine Schnittstelle, daher nicht messbar).'

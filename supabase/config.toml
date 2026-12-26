@@ -40,3 +40,8 @@ verify_jwt = false
 # system-bridge: Hausverwaltung fragt den Systemstatus mit x-bridge-token an (_shared/bridge.ts), kein JWT
 [functions.system-bridge]
 verify_jwt = false
+
+
+# ki-wissen-verstehen (26.12.2026): nur angemeldete Benutzer, jeder Aufruf fragt Haiku
+[functions.ki-wissen-verstehen]
+verify_jwt = true

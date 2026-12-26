@@ -6,6 +6,10 @@ Stand: 2026-11-25
 
 ## 🔴 Hohe Priorität
 
+### Wissen für die KI (26.12., `KONZEPT-KI-WISSEN-2026-12-26.md`)
+- [ ] SQL `68_ki_wissen.sql` ausführen, dann PR mergen
+- [ ] Ersten Eintrag anlegen (Warmwasser/Besuch), „Heizung jetzt“ ansehen, am nächsten Tag Haiku-Lauf prüfen
+
 ### Stromtarife (25.11., `STROMTARIFE-UND-EINSPEISUNG-2026-11-25.md`)
 - [ ] Schriftliche Bestätigung Preisfix abwarten, Startdatum notieren
 - [ ] Danach „Tarife & Preisverlauf“: 315 ab Startdatum ~21,54 ct/kWh inkl. Netz (statt 29,94), Grundgebühr ~197,30 €
@@ -32,7 +36,7 @@ Stand: 2026-11-25
 - [ ] Lernen anstoßen (`analysis-scheduler` force `heizplaner_lernen`), `heizmodell.param.v = 2` für alle Räume
 - [ ] Gegenrechnung prüfen, dann Auto-Steuerung › „Steuern“
 - [ ] Nach 2–3 Tagen: Gegenrechnung, Verlauf, Befehle je Stunde; dann Regelwerk abbauen (eigener PR)
-- [ ] Dashboard: `analyze-patterns`, `analysis-summary`, `heizplaner-pruefung` löschen; Secrets `GOOGLE_AI_API_KEY`, `ANTHROPIC_API_KEY` löschen
+- [ ] Dashboard: `analyze-patterns`, `analysis-summary`, `heizplaner-pruefung` löschen; Secret `GOOGLE_AI_API_KEY` löschen (`ANTHROPIC_API_KEY` **behalten** – Haiku braucht ihn)
 - [ ] Kinder Bad vor Ort (nimmt keine Befehle an) – kostet ~36 °C·h am Tag unter Untergrenze
 
 ### Sonne auf dem Fühler + DP 19 (09.11., `FIX-FUEHLER-SONNE-UND-DP19-2026-11-09.md`)

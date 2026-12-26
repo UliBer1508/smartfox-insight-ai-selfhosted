@@ -15,6 +15,7 @@
 // Aufruf: POST (ohne Body) · Test: POST ?tag=2026-11-03 (wertet diesen Tag als „gestern“ aus)
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.0';
 import { haikuPruefung } from './haiku.ts';
+import { genutzteRaeume, type Wissen } from './wissen.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -152,7 +153,13 @@ Deno.serve(async (req) => {
     const raumById = new Map<string, any>(((rooms ?? []) as any[]).map((r) => [r.id, r]));
     // 04.12.2026 (Uli lehnte „Wirtschaftsraum: Min senken“ zweimal ab – Pflanzen, Zitronenbaum, Kaffeepflanzen):
     // Steht im Zweck „Min nicht senken“, schlagen die Regeln dort nie ein tieferes Min vor (wie Haiku seit v2).
-    const minSenkenVerboten = (r: any) => /min nicht senken/i.test(String(r?.zweck ?? ''));
+    // 26.12.2026: ebenso in Räumen, die laut Ulis Wissen (ki_wissen, SQL 68) gerade genutzt werden, z. B. Besuch.
+    // Fehlt die Tabelle noch, läuft alles wie bisher. doc/KONZEPT-KI-WISSEN-2026-12-26.md
+    const { data: wiRows, error: wiErr } = await sb.from('ki_wissen').select('*').eq('aktiv', true);
+    if (wiErr) console.log(`[ki-tagesanalyse] ki_wissen nicht lesbar (SQL 68?): ${wiErr.message}`);
+    const wissen = (wiRows ?? []) as Wissen[];
+    const genutzt = genutzteRaeume(wissen, viennaDate(new Date()));
+    const minSenkenVerboten = (r: any) => /min nicht senken/i.test(String(r?.zweck ?? '')) || genutzt.has(r?.id);
     const vorhanden = (alte ?? []) as any[];
     // Heizstrom je Tag (energie_tag, nur volle Tage) – für kWh je Heizgradtag im Wirkungsbericht
     const heiz = new Map<string, number>(((etRows ?? []) as any[])
@@ -441,7 +448,7 @@ Deno.serve(async (req) => {
     const haiku = await haikuPruefung(sb, {
       gestern, tage: tagInfos, naechte: naechte.filter((x) => String(x.tag) >= addDays(gestern, -6)),
       rooms: (rooms ?? []) as any[], whitelist: wl, hs, regelVorschlaege: vorschlaege, regelInfos: infoAuswahl,
-      vorhanden, sperre, zuPruefen,
+      vorhanden, sperre, zuPruefen, wissen, genutzt,
     });
     const urteil = (nr: number) => haiku.pruefung.get(nr);
     const zurueck = zuPruefen.filter((v) => urteil(v.nr)?.durchlassen === false);
