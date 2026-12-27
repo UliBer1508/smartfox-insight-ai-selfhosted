@@ -7,6 +7,10 @@ und das Projekt verwendet [Semantic Versioning](https://semver.org/lang/de/).
 
 ## [Unreleased]
 
+### Fix (`doc/FIX-DB-GROESSE-2026-12-27.md`, SQL 69 – live)
+- Datenbank 452 → 306 MB: Minutenwerte München 35 statt 90 Tage (täglich aufgeräumt), doppelte Indizes entfernt,
+  zwei Auswertungen lagern nicht mehr auf die Platte aus. Neue Warnung per Mail ab 425 MB.
+
 ### Neu (`doc/KONZEPT-KI-WISSEN-2026-12-26.md`, SQL 68)
 - KI › „Gelerntes Wissen“ wie bei Max: Uli schreibt auf, was die Messwerte nicht zeigen (Besuch, Warmwasser heizt dauernd nach),
   Haiku liest den Text, Uli bestätigt. Mit Zeitraum. Beachtet von Haiku, den Regeln „Min senken“ und „Heizung jetzt“.
