@@ -51,16 +51,19 @@ const abrunden = (t: number) => Math.floor(t * 100 + 1e-9) / 100;    // Grenzen 
  *  Rechnet EMHASS' eigenes Modell (T[t+1] = T[t] + α·Δt·P[t−L]/Pnenn − γ·Δt·(T[t] − außen[t])) mit Dauerheizen ab
  *  Schritt 0: In den ersten L Schritten (Verzögerung) kommt noch keine Wärme an, danach volle Leistung. Mehr als
  *  dieser Verlauf geht nicht; 0,05 °C Abstand, damit Rundung und Ein/Aus-Schritte nicht an die Grenze stoßen.
- *  Liegt das Ziel-Min darunter, bleibt es unverändert. */
+ *  Liegt das Ziel-Min darunter, bleibt es unverändert.
+ *  31.12.2026: anteil = Heizanteil je Schritt, wenn sich alle Räume die Netzgrenze teilen (1 = reicht für alle). Unter 1
+ *  kann EMHASS die Räume nur abwechselnd heizen (Ein/Aus je 30 min) → zusätzlich ein Heizschritt Abstand. */
 export function erreichbarMin(w: { heating_rate: number; cooling_constant: number; thermal_inertia: number },
-                              start: number, aussen: number[], zielMin: number): number[] {
+                              start: number, aussen: number[], zielMin: number, anteil?: number[]): number[] {
   const dt = SCHRITT_MIN / 60, S = aussen.length;
   const L = Math.max(0, Math.min(Math.floor(w.thermal_inertia / dt + 1e-9), S - 1));
   const out: number[] = [start];
+  const abstand = 0.05 + (anteil?.some(x => x < 1) ? w.heating_rate * dt : 0);
   let T = start;
   for (let t = 0; t < S - 1; t++) {
-    T = T + (t >= L ? w.heating_rate * dt : 0) - w.cooling_constant * dt * (T - aussen[t]);
-    out.push(Math.min(zielMin, T - 0.05));
+    T = T + (t >= L ? w.heating_rate * dt * (anteil?.[t - L] ?? 1) : 0) - w.cooling_constant * dt * (T - aussen[t]);
+    out.push(Math.min(zielMin, T - abstand));
   }
   out[0] = Math.min(zielMin, start);                                  // Schritt 0 ist ohnehin auf den Start festgelegt
   return out;
@@ -82,6 +85,11 @@ export function emhassEingabe(d: Daten, tag: string, nichtSteuerbar: Set<string>
   const einsp = Number(d.settings?.feed_in_price_kwh_cent ?? 6.77) / 100;
   const nachtVon = (i: number) => b.slots[i].netz === 'min' && b.slots[i].pv <= b.slots[i].base;   // Abend/Nacht/Sonnentag ohne PV
   const kosten = Array.from({ length: S }, (_, j) => Math.round(preis * (block(j).every(nachtVon) ? 1 + NACHT_AUFSCHLAG : 1) * 1e5) / 1e5);
+  const netzMax = Math.round(Math.max(...b.slots.map(s => s.capW)) + Math.max(...last));
+  // 31.12.2026: Liegen viele Räume unter Min, müssten alle gleichzeitig heizen (zusammen ~15 kW) – mehr, als die Netzgrenze
+  // hergibt → „Infeasible“. Deshalb das erreichbare Min mit dem Anteil rechnen, der für alle zusammen da ist.
+  const summeP = frei.reduce((s, r) => s + r.p, 0);
+  const anteil = last.map(l => Math.max(0, Math.min(1, (netzMax - l) / Math.max(1, summeP))));
   const raumDef = frei.map(r => {
     const room = d.raeume.find((x: any) => x.id === r.id) ?? {};
     const min = r.unter[0];
@@ -98,7 +106,7 @@ export function emhassEingabe(d: Daten, tag: string, nichtSteuerbar: Set<string>
     // erreichbarMin). Vorher galt ein fester Wert min(Min, Start, Dauerzustand) – lag der Raum um Mitternacht schon
     // unter Min (Toilette Eingang 20,9 < 21 °C), kühlte er in der Verzögerungszeit (bis 3 h) unter den Startwert ab,
     // bevor Heizen wirkt → EMHASS „Infeasible“ (16., 18.–20., 24.11.: genau die Tage mit Toilette Eingang < Min).
-    const minSchritt = erreichbarMin(werte, sh(r.T0), aussen, r1(min - v)).map(t => t + v);
+    const minSchritt = erreichbarMin(werte, sh(r.T0), aussen, r1(min - v), anteil).map(t => t + v);
     const minEff = Math.min(...minSchritt);
     return {
       id: r.id, name: r.name, p: r.p, min_begrenzt: minEff < min - 0.005 ? r1(minEff) : null,
@@ -123,7 +131,10 @@ export function emhassEingabe(d: Daten, tag: string, nichtSteuerbar: Set<string>
       battery_charge_power_max: bat.maxLadenW, battery_discharge_power_max: bat.maxEntladenW,
       battery_charge_efficiency: bat.eta, battery_discharge_efficiency: bat.eta,
       battery_minimum_state_of_charge: Math.round(bat.minKwh / bat.capKwh * 100) / 100,
-      maximum_power_from_grid: Math.round(Math.max(...b.slots.map(s => s.capW)) + Math.max(...last)),
+      maximum_power_from_grid: netzMax,
+      // 31.12.2026: bis 3 % ans Optimum statt „ganz genau“ – vorher lief EMHASS oft in die Zeitgrenze (60 s) und meldete
+      // „Optimal (Incumbent)“ = gültige Lösung, die die Brücke nicht kannte.
+      lp_solver_mip_rel_gap: 0.03,
       photovoltaic_production_sell_price: einsp,
     },
     runtime: {
