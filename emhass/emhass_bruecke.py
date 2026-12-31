@@ -117,7 +117,8 @@ def ein_tag(einst, tag):
     plan = emhass_rechnen(eingabe, tag)
     # „Optimal (Relaxed)“ = EMHASS' eigene Ausweichlösung (Ein/Aus der Räume als stufenlos gerechnet); EMHASS selbst
     # wertet sie als Erfolg. Unsere Bewertung schaltet einen Raum ab halber Leistung ein – also mitbewerten, Status bleibt sichtbar.
-    if plan["status"] not in ("Optimal", "Optimal (Relaxed)"):    # keine Lösung → nichts bewerten, im Log melden
+    # „Optimal (Incumbent)“ (31.12.2026) = Zeitgrenze erreicht, bis dahin beste gültige Lösung – ebenfalls mitbewerten.
+    if plan["status"] not in ("Optimal", "Optimal (Relaxed)", "Optimal (Incumbent)"):    # keine Lösung → nichts bewerten, im Log melden
         raise RuntimeError(f"EMHASS ohne Lösung (Status {plan['status']}) – siehe laeufe\\{tag}\\emhass.log")
     erg = heizplaner(einst, {"aktion": "emhass_bewerten", "tag": tag, "plan": plan})
     e = erg.get("emhass") or {}
