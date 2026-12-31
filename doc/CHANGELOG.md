@@ -7,6 +7,9 @@ und das Projekt verwendet [Semantic Versioning](https://semver.org/lang/de/).
 
 ## [Unreleased]
 
+### Fix (`doc/FIX-EMHASS-ZEITGRENZE-UND-NETZGRENZE-2026-12-31.md`, SQL 70 – live)
+- Systemstatus: „EMHASS findet seit 2 Tagen keine Lösung“ zählt nur noch Tage ab dem Fix vom 31.12.2026 (PR #119).
+
 ### Fix (`doc/FIX-DB-GROESSE-2026-12-27.md`, SQL 69 – live)
 - Datenbank 452 → 306 MB: Minutenwerte München 35 statt 90 Tage (täglich aufgeräumt), doppelte Indizes entfernt,
   zwei Auswertungen lagern nicht mehr auf die Platte aus. Neue Warnung per Mail ab 425 MB.

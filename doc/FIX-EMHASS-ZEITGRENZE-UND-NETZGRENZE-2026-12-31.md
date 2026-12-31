@@ -32,3 +32,9 @@ Infeasible, 29.12. Zeitgrenze, 30.12. 61 s.
 2. Beim nächsten Zugriff auf den Österreich-PC: `cd C:\Heizung\repo; git pull`, dann
    `copy C:\Heizung\repo\emhass\emhass_bruecke.py C:\EMHASS\`.
 3. Optional Nachtrag: `C:\EMHASS\nachrechnen.txt` mit `10` anlegen → der nächste Lauf rechnet die letzten 10 Tage neu.
+
+## Nachtrag 31.12.2026: Meldung im Systemstatus (SQL 70 – live)
+Die Meldung blieb nach dem Fix stehen: Sie prüft die gespeicherten Ergebnisse der letzten zwei Tage, und 29./30.12. bleiben
+ohne Nachrechnen leer. `system_problems()` zählt für „keine Lösung“ jetzt nur Tage ab dem 31.12.2026; frühestens am
+02.01.2027 ab 06:00 kann die Meldung wiederkommen (31.12. und 01.01. ohne Lösung). „Nicht gelaufen“ wird unverändert am
+nächsten Morgen gemeldet. Datei: `supabase/SQL/70_emhass_meldung_ab_fix.sql` (nach SQL 69 ausführen, wiederholbar).
